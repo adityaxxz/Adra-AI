@@ -20,6 +20,22 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// The login token expires after 24 hours. The pages only check that a token exists and show the saved user, so an
+// expired token used to look signed in while every request failed, leaving an empty dashboard until the user signed
+// out and in again. When the backend rejects the token we sent, drop the stale login and go to the sign-in page.
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const sentToken = !!error?.config?.headers?.Authorization;
+    if (error?.response?.status === 401 && sentToken && typeof window !== 'undefined') {
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
+      window.location.href = '/';
+    }
+    return Promise.reject(error);
+  },
+);
+
 // Auth API
 export const authAPI = {
   getAuthUrl: async (provider: 'google' | 'github') => {
