@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChatMessage as ChatMessageType } from '../lib/chatStorage';
 import { EditedFilesReview, ResolveDecision } from './EditedFilesReview';
+import { renderMarkdown } from '../lib/markdown';
 
 interface ChatMessageProps {
   message: ChatMessageType;
@@ -14,114 +15,6 @@ interface ChatMessageProps {
   /** Rate this reply. Rejects if it could not be saved. Thumbs only show when this and message.runSessionId exist. */
   onRate?: (rating: 'up' | 'down') => Promise<void>;
   onRetry?: () => void;   // shown on a failed run's reply; resends the same request
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-// Replies quote repository code, so text is escaped (an HTML tag in a sentence is shown, not rendered)
-// and code spans are kept away from the bold/italic rules.
-function parseInlineMarkdown(text: string): string {
-  const spans: string[] = [];
-  const withoutCode = text.replace(/`([^`]+)`/g, (_, code) => `\u0000${spans.push(code) - 1}\u0000`);
-  return escapeHtml(withoutCode)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/\u0000(\d+)\u0000/g, (_, n) => `<code>${escapeHtml(spans[Number(n)])}</code>`);
-}
-
-function codeBlock(lang: string, codeLines: string[]): string {
-  return (
-    `<div class="chat-code-block">` +
-      `<div class="chat-code-header"><span>${escapeHtml(lang) || 'code'}</span></div>` +
-      `<pre style="padding:1rem;margin:0;overflow-x:auto;"><code style="font-family:monospace;font-size:1em;color:var(--code-fg);">${escapeHtml(codeLines.join('\n'))}</code></pre>` +
-    `</div>`
-  );
-}
-
-function parseMarkdown(content: string): string {
-  const lines = content.split('\n');
-  const result: string[] = [];
-  let fence = '';        // the opening ``` or ~~~ while inside a code block
-  let fenceIndent = 0;   // a fence inside a list item is indented, and so is its code
-  let codeLang = '';
-  let codeLines: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (!fence) {
-      const open = line.match(/^(\s*)(`{3,}|~{3,})\s*([^`\s]*)/);
-      if (open) {
-        fenceIndent = open[1].length;
-        fence = open[2];
-        codeLang = open[3];
-        codeLines = [];
-        continue;
-      }
-    } else {
-      const trimmed = line.trim();
-      if (trimmed.startsWith(fence) && /^[`~]+$/.test(trimmed)) {
-        fence = '';
-        result.push(codeBlock(codeLang, codeLines));
-        continue;
-      }
-      const indent = line.match(/^\s*/)![0].length;
-      codeLines.push(line.slice(Math.min(indent, fenceIndent)));
-      continue;
-    }
-
-    // Headings
-    if (line.startsWith('### ')) {
-      result.push(`<h3 style="font-weight:600;font-size:0.95em;color:var(--text-primary);margin:0.75rem 0 0.35rem;">${parseInlineMarkdown(line.slice(4))}</h3>`);
-    } else if (line.startsWith('## ')) {
-      result.push(`<h2 style="font-weight:600;font-size:1.05em;color:var(--text-primary);margin:0.75rem 0 0.35rem;">${parseInlineMarkdown(line.slice(3))}</h2>`);
-    } else if (line.startsWith('# ')) {
-      result.push(`<h1 style="font-weight:700;font-size:1.1em;color:var(--text-primary);margin:0.75rem 0 0.35rem;">${parseInlineMarkdown(line.slice(2))}</h1>`);
-    }
-    // Horizontal rule
-    else if (line.match(/^[-*_]{3,}$/)) {
-      result.push(`<hr style="border:none;border-top:1px solid var(--border);margin:0.75rem 0;" />`);
-    }
-    // Unordered list
-    else if (line.match(/^[-*+] /)) {
-      result.push(`<li style="margin:0.2rem 0;padding-left:0.25rem;">${parseInlineMarkdown(line.slice(2))}</li>`);
-    }
-    // Ordered list
-    else if (line.match(/^\d+\. /)) {
-      const content = line.replace(/^\d+\. /, '');
-      result.push(`<li style="margin:0.2rem 0;padding-left:0.25rem;">${parseInlineMarkdown(content)}</li>`);
-    }
-    // Blockquote
-    else if (line.startsWith('> ')) {
-      result.push(
-        `<blockquote style="border-left:3px solid var(--border-active);padding-left:0.75rem;margin:0.5rem 0;color:var(--text-secondary);">${parseInlineMarkdown(line.slice(2))}</blockquote>`
-      );
-    }
-    // Empty line
-    else if (line.trim() === '') {
-      result.push('<br />');
-    }
-    // Normal paragraph
-    else {
-      result.push(`<p style="margin:0 0 0.5rem;">${parseInlineMarkdown(line)}</p>`);
-    }
-  }
-
-  // A reply cut off inside a code block still shows its code
-  if (fence) result.push(codeBlock(codeLang, codeLines));
-
-  // Wrap adjacent <li> in <ul>
-  const joined = result.join('\n');
-  return joined.replace(/(<li[^>]*>.*?<\/li>\n?)+/gs, (match) => {
-    return `<ul style="padding-left:1.25rem;margin:0.35rem 0;">${match}</ul>`;
-  });
 }
 
 function UserAvatar({ name }: { name?: string }) {
@@ -215,7 +108,7 @@ export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = tru
           <div className="chat-bubble-assistant">
             <div
               className="prose-chat"
-              dangerouslySetInnerHTML={{ __html: parseMarkdown(message.content) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }}
             />
           </div>
         )}
