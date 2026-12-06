@@ -16,50 +16,64 @@ interface ChatMessageProps {
   onRetry?: () => void;   // shown on a failed run's reply; resends the same request
 }
 
-function parseInlineMarkdown(text: string): string {
+function escapeHtml(text: string): string {
   return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Replies quote repository code, so text is escaped (an HTML tag in a sentence is shown, not rendered)
+// and code spans are kept away from the bold/italic rules.
+function parseInlineMarkdown(text: string): string {
+  const spans: string[] = [];
+  const withoutCode = text.replace(/`([^`]+)`/g, (_, code) => `\u0000${spans.push(code) - 1}\u0000`);
+  return escapeHtml(withoutCode)
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\u0000(\d+)\u0000/g, (_, n) => `<code>${escapeHtml(spans[Number(n)])}</code>`);
+}
+
+function codeBlock(lang: string, codeLines: string[]): string {
+  return (
+    `<div class="chat-code-block">` +
+      `<div class="chat-code-header"><span>${escapeHtml(lang) || 'code'}</span></div>` +
+      `<pre style="padding:1rem;margin:0;overflow-x:auto;"><code style="font-family:monospace;font-size:1em;color:var(--code-fg);">${escapeHtml(codeLines.join('\n'))}</code></pre>` +
+    `</div>`
+  );
 }
 
 function parseMarkdown(content: string): string {
   const lines = content.split('\n');
   const result: string[] = [];
-  let inCode = false;
+  let fence = '';        // the opening ``` or ~~~ while inside a code block
+  let fenceIndent = 0;   // a fence inside a list item is indented, and so is its code
   let codeLang = '';
   let codeLines: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // Code block start
-    if (!inCode && line.startsWith('```')) {
-      codeLang = line.slice(3).trim();
-      inCode = true;
-      codeLines = [];
-      continue;
-    }
-
-    // Code block end
-    if (inCode && line.startsWith('```')) {
-      inCode = false;
-      const escaped = codeLines.join('\n')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      result.push(
-        `<div class="chat-code-block">` +
-          `<div class="chat-code-header"><span>${codeLang || 'code'}</span></div>` +
-          `<pre style="padding:1rem;margin:0;overflow-x:auto;"><code style="font-family:monospace;font-size:1em;color:var(--code-fg);">${escaped}</code></pre>` +
-        `</div>`
-      );
-      continue;
-    }
-
-    if (inCode) {
-      codeLines.push(line);
+    if (!fence) {
+      const open = line.match(/^(\s*)(`{3,}|~{3,})\s*([^`\s]*)/);
+      if (open) {
+        fenceIndent = open[1].length;
+        fence = open[2];
+        codeLang = open[3];
+        codeLines = [];
+        continue;
+      }
+    } else {
+      const trimmed = line.trim();
+      if (trimmed.startsWith(fence) && /^[`~]+$/.test(trimmed)) {
+        fence = '';
+        result.push(codeBlock(codeLang, codeLines));
+        continue;
+      }
+      const indent = line.match(/^\s*/)![0].length;
+      codeLines.push(line.slice(Math.min(indent, fenceIndent)));
       continue;
     }
 
@@ -99,6 +113,9 @@ function parseMarkdown(content: string): string {
       result.push(`<p style="margin:0 0 0.5rem;">${parseInlineMarkdown(line)}</p>`);
     }
   }
+
+  // A reply cut off inside a code block still shows its code
+  if (fence) result.push(codeBlock(codeLang, codeLines));
 
   // Wrap adjacent <li> in <ul>
   const joined = result.join('\n');
