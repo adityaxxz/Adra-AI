@@ -44,6 +44,7 @@ from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_sess
 from backend.guardrails import check_prompt, enforce_rate_limit
 from backend.edit_review import apply_review
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
+from agent.repository.scanner import is_own_file
 from agent.repository.service import index_repository
 from backend.rate_limit import limiter, RATE_LIMITS, rate_limit_handler
 from backend.error_handlers import (
@@ -135,6 +136,15 @@ async def fail_orphaned_runs() -> None:
             logger.error(f"Failed to sweep orphaned runs: {e}", exc_info=True)
 
 
+# Clones used to be named after the repository, so repositories with the same name shared a folder. Point each older one
+# at its own: it is refilled from `files`, or cloned again if nothing was saved. Does nothing once they are all moved.
+SEPARATE_CLONE_FOLDERS = text("""
+    UPDATE repositories
+    SET local_path = CASE WHEN files IS NULL OR files::text IN ('{}', 'null') THEN NULL ELSE 'temp_repos/' || id END
+    WHERE provider = 'github' AND local_path IS NOT NULL AND right(local_path, length(id)) <> id
+""")
+
+
 # Lifespan event handler
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -148,6 +158,7 @@ async def lifespan(app: FastAPI):
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;"))
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS repository_id VARCHAR;"))
         await conn.execute(text("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS prompt_versions JSON;"))
+        await conn.execute(SEPARATE_CLONE_FOLDERS)
     await fail_orphaned_runs()
     yield
     # Shutdown
@@ -843,6 +854,8 @@ async def get_repository(
                         continue
                     
                     file_path = os.path.join(root, filename)
+                    if not is_own_file(Path(file_path), Path(repository.local_path)):
+                        continue
                     relative_path = os.path.relpath(file_path, repository.local_path)
                     
                     # Check if file extension is supported
@@ -865,7 +878,7 @@ async def get_repository(
         listed = {p.replace("\\", "/") for p in files}
         for rel in repository.files or {}:
             full = os.path.join(repository.local_path, rel)
-            if rel in listed or ".." in rel.split("/") or not os.path.isfile(full):
+            if rel in listed or not is_own_file(Path(full), Path(repository.local_path)):
                 continue
             try:
                 with open(full, "r", encoding="utf-8") as f:
@@ -994,7 +1007,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
             elif repository.url:
                 # Clone GitHub repositories to local path if needed
                 if repository.url.startswith('http'):
-                    local_repo_path = clone_dir_for(repository.name, repository.url)
+                    local_repo_path = clone_dir_for(repository.id)
                     # Ensure temp_repos directory exists
                     os.makedirs("./temp_repos", exist_ok=True)
                     repo_path = await asyncio.to_thread(
@@ -1186,8 +1199,9 @@ async def upload_folder(
                 detail="Limit exceeded: Non-admin users are only allowed 1 local repository upload."
             )
 
-    # Create a permanent directory to store uploaded files
-    upload_dir = os.path.join("uploaded_repos", f"{current_user['sub']}_{repository_name}_{int(datetime.utcnow().timestamp())}")
+    # Create a permanent directory to store uploaded files. Named by id: the repository name comes from the user.
+    repo_id = str(uuid.uuid4())
+    upload_dir = os.path.join("uploaded_repos", repo_id)
     os.makedirs(upload_dir, exist_ok=True)
     
     try:
@@ -1200,6 +1214,8 @@ async def upload_folder(
             
             # Construct the file path without the top-level folder prefix
             file_path = os.path.join(upload_dir, relative_path)
+            if Path(upload_dir).resolve() not in Path(file_path).resolve().parents:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid file path: {file.filename}")
             
             # Create directories if needed
             file_dir = os.path.dirname(file_path)
@@ -1212,7 +1228,6 @@ async def upload_folder(
                 f.write(content)
         
         # Create repository record
-        repo_id = str(uuid.uuid4())
         collection_name = f"repo_{repo_id.replace('-', '_')}"
 
         # Snapshot file contents into the DB immediately so the repo can be
@@ -1245,6 +1260,9 @@ async def upload_folder(
             "message": "Folder uploaded successfully"
         }
         
+    except HTTPException:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise
     except Exception as e:
         # Clean up on error
         shutil.rmtree(upload_dir, ignore_errors=True)
@@ -1475,7 +1493,7 @@ async def start_generation(
             # Clone GitHub repositories to local path if needed
             if repository.url.startswith('http'):
                 from agent.repository.service import clone_github_repo, clone_dir_for
-                local_repo_path = clone_dir_for(repository.name, repository.url)
+                local_repo_path = clone_dir_for(repository.id)
                 # Ensure temp_repos directory exists
                 os.makedirs("./temp_repos", exist_ok=True)
                 try:
@@ -1521,7 +1539,7 @@ async def start_generation(
             # Clone GitHub repositories to local path if needed
             if repository.url.startswith('http'):
                 from agent.repository.service import clone_github_repo, clone_dir_for
-                local_repo_path = clone_dir_for(repository.name, repository.url)
+                local_repo_path = clone_dir_for(repository.id)
                 try:
                     repo_path = clone_github_repo(repository.url, local_repo_path)
                 except Exception as e:

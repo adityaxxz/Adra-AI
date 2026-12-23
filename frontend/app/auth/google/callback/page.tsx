@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { authAPI } from '../../../../api-client';
+import { userErrorMessage } from '../../../../lib/apiError';
 import { LoadingScreen } from '../../../../components/LoadingScreen';
 
 function GoogleCallbackContent() {
@@ -47,7 +48,7 @@ function GoogleCallbackContent() {
           return;
         }
         setStatus('error');
-        setError(err.message || 'Authentication failed');
+        setError(userErrorMessage(err, 'Authentication failed'));
       }
     };
 

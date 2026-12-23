@@ -280,7 +280,7 @@ class AgentIntegration:
         elif repository.url:
             # Clone GitHub repositories to local path if needed
             if repository.url.startswith('http'):
-                local_repo_path = clone_dir_for(repository.name, repository.url)
+                local_repo_path = clone_dir_for(repository.id)
                 # Ensure temp_repos directory exists
                 os.makedirs("./temp_repos", exist_ok=True)
                 try:

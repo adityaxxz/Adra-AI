@@ -90,6 +90,14 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     return payload
 
 
+def _unverified_email(provider: str) -> HTTPException:
+    """Accounts are matched by email, so an address the provider hasn't verified could sign in as its real owner."""
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=f"Please verify your email address with {provider}, then sign in again."
+    )
+
+
 class GoogleOAuth:
     """Google OAuth 2.0 handler."""
     
@@ -149,6 +157,8 @@ class GoogleOAuth:
             )
             response.raise_for_status()
             user_data = response.json()
+            if user_data.get("verified_email") is not True:
+                raise _unverified_email("Google")
             
             return OAuthUser(
                 id=user_data["id"],
@@ -235,11 +245,13 @@ class GitHubOAuth:
             email_response.raise_for_status()
             emails = email_response.json()
             
-            primary_email = next((e["email"] for e in emails if e["primary"]), user_data.get("email"))
+            primary_email = next((e["email"] for e in emails if e["primary"] and e["verified"]), None)
+            if not primary_email:
+                raise _unverified_email("GitHub")
             
             return OAuthUser(
                 id=str(user_data["id"]),
-                email=primary_email or f"{user_data['login']}@users.noreply.github.com",
+                email=primary_email,
                 name=user_data["name"] or user_data["login"],
                 avatar_url=user_data.get("avatar_url"),
                 provider="github"
@@ -286,6 +298,8 @@ async def oauth_callback(provider: str, code: str, redirect_uri: str) -> Token:
                 "provider": user.provider
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

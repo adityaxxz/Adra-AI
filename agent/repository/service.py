@@ -199,14 +199,10 @@ def search_repository(query: str, k: int = DEFAULT_RETRIEVAL_K, collection_name:
     return retrieve(query=query, k=k, collection_name=collection_name)
 
 
-def clone_dir_for(repo_name: str, github_url: str) -> str:
-    """Folder under temp_repos to clone into: the user's repository name, so
-    re-cloning the same GitHub repo under a new name doesn't hit an existing
-    folder. Falls back to the URL's repo name if the name has nothing usable."""
-    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", repo_name or "").strip(" .")
-    if not safe:
-        safe = github_url.rstrip("/").split("/")[-1].replace(".git", "")
-    return f"./temp_repos/{safe}"
+def clone_dir_for(repo_id: str) -> str:
+    """Folder to clone a repository into. Named by id, never by the user's repository name: two users' "my-app"
+    would share one folder, and one of them would open and edit the other's code."""
+    return f"./temp_repos/{repo_id}"
 
 
 def clone_github_repo(github_url: str, target_dir: str = None) -> str:
@@ -236,7 +232,8 @@ def clone_github_repo(github_url: str, target_dir: str = None) -> str:
     # Clone the repository
     try:
         subprocess.run(
-            ["git", "clone", github_url, str(target_path)],
+            # core.symlinks=false: links in the repo become small text files, so none can point at the server's files
+            ["git", "clone", "-c", "core.symlinks=false", github_url, str(target_path)],
             check=True,
             capture_output=True,
             text=True

@@ -29,6 +29,12 @@ IGNORE_DIRS = {
 }
 
 
+def is_own_file(path: Path, root: Path) -> bool:
+    """Whether `path` is a real file inside `root`: not a link, and not reached through one. Repositories are
+    untrusted, and a link named notes.md can point at the server's own files (/proc/self/environ holds every key)."""
+    return path.is_file() and not path.is_symlink() and root.resolve() in path.resolve().parents
+
+
 def scan_repository(repo_path: str) -> list[RepositoryFile]:
     files: list[RepositoryFile] = []
 
@@ -36,7 +42,7 @@ def scan_repository(repo_path: str) -> list[RepositoryFile]:
 
     for file_path in root.rglob("*"):
 
-        if not file_path.is_file():
+        if not is_own_file(file_path, root):
             continue
 
         if any(part in IGNORE_DIRS for part in file_path.parts):
