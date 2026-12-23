@@ -44,7 +44,6 @@ export default function ProjectPage() {
   const [loading, setLoading] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [user, setUser] = useState<any>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedFileContent, setSelectedFileContent] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -55,17 +54,9 @@ export default function ProjectPage() {
   const [sidebarRepos, setSidebarRepos] = useState<any[]>([]);
 
   // WebSocket connection for real-time progress
-  const { isConnected, latestMessage, error, clearError } = useWebSocket(
-    sessionId || '',
-    user?.id || 'anonymous'
-  );
+  const { isConnected, latestMessage, error, clearError } = useWebSocket(sessionId || '');
 
   useEffect(() => {
-    const userData = localStorage.getItem('user');
-    if (userData) {
-      setUser(JSON.parse(userData));
-    }
-
     loadProject();
     loadSidebarData();
   }, [projectId]);

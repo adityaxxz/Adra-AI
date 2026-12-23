@@ -14,7 +14,7 @@ interface WebSocketMessage {
   timestamp?: string;
 }
 
-export const useWebSocket = (sessionId: string, userId: string) => {
+export const useWebSocket = (sessionId: string) => {
   const [isConnected, setIsConnected] = useState(false);
   const [messages, setMessages] = useState<WebSocketMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +31,7 @@ export const useWebSocket = (sessionId: string, userId: string) => {
       return;
     }
 
-    const wsUrl = `${process.env.NEXT_PUBLIC_API_URL?.replace('http', 'ws') || 'ws://localhost:8000'}/ws/${sessionId}?user_id=${userId}`;
+    const wsUrl = `${process.env.NEXT_PUBLIC_API_URL?.replace('http', 'ws') || 'ws://localhost:8000'}/ws/${sessionId}`;
     
     console.log('WebSocket: Connecting to:', wsUrl);
     
@@ -39,6 +39,8 @@ export const useWebSocket = (sessionId: string, userId: string) => {
       wsRef.current = new WebSocket(wsUrl);
 
       wsRef.current.onopen = () => {
+        // The server sends nothing until it has checked this. Not in the URL: those end up in server logs.
+        wsRef.current?.send(JSON.stringify({ type: 'auth', token: localStorage.getItem('token') }));
         console.log('WebSocket: Connected successfully');
         setIsConnected(true);
         setError(null);
@@ -76,7 +78,7 @@ export const useWebSocket = (sessionId: string, userId: string) => {
         wsRef.current.close();
       }
     };
-  }, [sessionId, userId]);
+  }, [sessionId]);
 
   const sendMessage = (message: any) => {
     if (wsRef.current && isConnected) {

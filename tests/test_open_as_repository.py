@@ -89,7 +89,7 @@ async def test_a_generated_repo_does_not_use_up_the_github_or_local_repo_slot(cl
     assert (await client.post("/projects/p1/repository")).status_code == 200
     gh = await client.post("/repositories", json={"name": "gh", "url": "https://github.com/a/b", "provider": "github"})
     assert gh.status_code == 200, gh.text
-    local = await client.post("/repositories", json={"name": "loc", "local_path": "x", "provider": "local"})
+    local = await client.post("/upload-folder", data={"repository_name": "loc"}, files={"files": ("loc/a.py", b"x = 1\n")})
     assert local.status_code == 200, local.text
 
 

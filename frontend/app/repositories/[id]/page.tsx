@@ -116,10 +116,7 @@ function RepositoryPageInner() {
   const wasConnectedRef = useRef(false);
 
   // WebSocket
-  const { isConnected, messages, latestMessage, error: wsError, clearError } = useWebSocket(
-    sessionId || '',
-    user?.sub || user?.id || 'anonymous'
-  );
+  const { isConnected, messages, latestMessage, error: wsError, clearError } = useWebSocket(sessionId || '');
 
   // ---- Init ----
   useEffect(() => {

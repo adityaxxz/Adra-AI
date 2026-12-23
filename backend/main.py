@@ -14,7 +14,9 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from typing import Optional, List, Dict, Literal
 from pydantic import BaseModel, ValidationError, Field
 import os
+import re
 import uuid
+from pathlib import Path
 from datetime import datetime, timedelta
 from slowapi.errors import RateLimitExceeded
 from fastapi.exceptions import RequestValidationError
@@ -31,7 +33,7 @@ ADMIN_EMAILS = {email.strip().lower() for email in ADMIN_EMAILS_RAW.split(",") i
 
 from backend.auth import (
     oauth_callback, GoogleOAuth, GitHubOAuth, get_current_user,
-    Token, OAuthConfig
+    verify_token, Token, OAuthConfig
 )
 from backend.db_models import Base, User, UserRole, Project, Repository, Session, SessionMode, ProjectStatus, AgentRun, EvalResult, Feedback
 from backend.websocket_manager import manager, ProgressReporter
@@ -222,11 +224,14 @@ class ProjectUpdate(BaseModel):
     status: Optional[ProjectStatus] = None
 
 
+# Only GitHub repositories are created from a request body. Never accept a folder path here: the server reads,
+# edits and deletes whatever folder a repository points at. Uploaded folders go through /upload-folder.
+GITHUB_REPO_URL = re.compile(r"https?://(www\.)?github\.com/[A-Za-z0-9-]+/(?!\.{1,2}/?$)[\w.-]+/?", re.ASCII)
+
+
 class RepositoryCreate(BaseModel):
     name: str
     url: Optional[str] = None
-    local_path: Optional[str] = None
-    provider: str = "github"
 
 
 class FeedbackRequest(BaseModel):
@@ -692,33 +697,26 @@ async def create_repository(
     db: AsyncSession = Depends(get_db)
 ):
     """Create a new repository."""
-    # Enforce repo limits for non-admin users (1 local repo and 1 github/url repo)
+    if not GITHUB_REPO_URL.fullmatch(repository.url or ""):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a GitHub repository URL, like https://github.com/username/repository."
+        )
+
+    # Enforce limit of 1 GitHub repo for non-admin users (/upload-folder has its own limit)
     user_email = current_user.get("email", "").lower()
     if user_email not in ADMIN_EMAILS:
-        if repository.provider == "local":
-            stmt = select(func.count(Repository.id)).where(
-                Repository.user_id == current_user["sub"],
-                Repository.provider == "local"
+        stmt = select(func.count(Repository.id)).where(
+            Repository.user_id == current_user["sub"],
+            Repository.provider.notin_(["local", "generated"])
+        )
+        result = await db.execute(stmt)
+        github_count = result.scalar()
+        if github_count >= 1:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Limit exceeded: Non-admin users are only allowed 1 GitHub repository."
             )
-            result = await db.execute(stmt)
-            local_count = result.scalar()
-            if local_count >= 1:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Limit exceeded: Non-admin users are only allowed 1 local repository."
-                )
-        else:
-            stmt = select(func.count(Repository.id)).where(
-                Repository.user_id == current_user["sub"],
-                Repository.provider.notin_(["local", "generated"])
-            )
-            result = await db.execute(stmt)
-            github_count = result.scalar()
-            if github_count >= 1:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Limit exceeded: Non-admin users are only allowed 1 GitHub repository."
-                )
 
     repo_id = str(uuid.uuid4())
     collection_name = f"repo_{repo_id.replace('-', '_')}"
@@ -728,8 +726,7 @@ async def create_repository(
         user_id=current_user["sub"],
         name=repository.name,
         url=repository.url,
-        local_path=repository.local_path,
-        provider=repository.provider,
+        provider="github",
         collection_name=collection_name,
         is_indexed=False
     )
@@ -1044,6 +1041,8 @@ async def _run_indexing_task(repository_id: str, session_id: str):
             logger.error(f"Background indexing task failed: {e}", exc_info=True)
             await db.rollback()
             await reporter.error(_indexing_message(e))
+        finally:
+            manager.release_session(session_id)
 
 
 @app.post("/repositories/{repository_id}/index")
@@ -1072,6 +1071,9 @@ async def index_repository_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Repository not found"
         )
+
+    if not manager.claim_session(session_id, current_user["sub"]):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="That session is already in use")
 
     background_tasks.add_task(
         _run_indexing_task,
@@ -1134,11 +1136,12 @@ async def delete_repository(
         except Exception as e:
             logger.warning(f"Failed to clear collection: {e}", exc_info=True)
 
-        # Delete uploaded files if they exist
+        # Delete uploaded files if they exist. Only ever inside uploaded_repos: older rows may hold any path.
         if repository.local_path and repository.provider == 'local':
             try:
                 import shutil
-                if os.path.exists(repository.local_path):
+                uploads = Path("uploaded_repos").resolve()
+                if uploads in Path(repository.local_path).resolve().parents and os.path.exists(repository.local_path):
                     shutil.rmtree(repository.local_path)
                     logger.info(f"Deleted local files: {repository.local_path}")
             except Exception as e:
@@ -1372,6 +1375,8 @@ async def _run_generation_task(
                 db_session.is_active = False
                 db_session.completed_at = datetime.utcnow()
                 await db.commit()
+        finally:
+            manager.release_session(session_id)
 
 
 @app.post("/generate")
@@ -1389,6 +1394,14 @@ async def start_generation(
     # §3.1 guardrails: refuse oversized requests, and cap each user's agent runs per hour/day (backend/guardrails.py).
     check_prompt(request.prompt)
     await enforce_rate_limit(db, current_user["sub"])
+
+    # Agents may only run on the user's own project or repository. Checked before anything is saved, because
+    # `_run_generation_task` writes its result to the project or repository by id alone.
+    for model, target_id in ((Project, request.project_id), (Repository, request.repository_id)):
+        if target_id and not (await db.execute(
+            select(model.id).where(model.id == target_id, model.user_id == current_user["sub"])
+        )).scalar_one_or_none():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{model.__name__} not found")
 
     # Use provided session_id or generate a new one
     session_id = request.session_id if request.session_id else str(uuid.uuid4())
@@ -1526,6 +1539,8 @@ async def start_generation(
             )
         collection_name = repository.collection_name
 
+    # The new Session row above already proves the id is unused; this makes its frames go to this user only.
+    manager.claim_session(session_id, current_user["sub"])
     background_tasks.add_task(
         _run_generation_task,
         mode=request.mode,
@@ -1740,14 +1755,24 @@ async def resolve_edits(
 # Heroku's router drops WebSocket connections idle for ~55s with no traffic,
 # so the server must send its own keepalive instead of relying on the client.
 WS_PING_INTERVAL_SEC = 30
+WS_AUTH_TIMEOUT_SEC = 10   # how long a new connection has to send its login token
 
 
 @app.websocket("/ws/{session_id}")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
-    """WebSocket endpoint for real-time progress updates."""
-    # For now, we'll use a simple user_id from query params
-    # In production, this should come from JWT token
-    user_id = websocket.query_params.get("user_id", "anonymous")
+    """WebSocket endpoint for real-time progress updates.
+
+    The first message must be {"type": "auth", "token": <login token>}. Browsers can't set headers on a WebSocket,
+    and a token in the URL would end up in the router's request logs."""
+    await websocket.accept()
+    try:
+        first = await asyncio.wait_for(websocket.receive_json(), timeout=WS_AUTH_TIMEOUT_SEC)
+        user_id = verify_token(first["token"])["sub"]
+    except WebSocketDisconnect:
+        return
+    except Exception:   # no message in time, not JSON, no token, or an invalid or expired one
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
 
     await manager.connect(websocket, session_id, user_id)
 

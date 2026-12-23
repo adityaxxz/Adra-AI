@@ -16,11 +16,22 @@ class ConnectionManager:
         self.active_connections: Dict[str, Set[WebSocket]] = {}
         # Session metadata: {session_id: {"user_id": str, "project_id": str, ...}}
         self.session_metadata: Dict[str, Dict] = {}
+        # Who each connection is signed in as, and who started each run in progress.
+        # A run's messages go only to its starter's connections.
+        self.connection_users: Dict[WebSocket, str] = {}
+        self.session_owners: Dict[str, str] = {}
+
+    def claim_session(self, session_id: str, user_id: str) -> bool:
+        """Record who started a run. False if someone else's run already uses this id."""
+        return self.session_owners.setdefault(session_id, user_id) == user_id
+
+    def release_session(self, session_id: str):
+        """Forget a finished run's owner."""
+        self.session_owners.pop(session_id, None)
     
     async def connect(self, websocket: WebSocket, session_id: str, user_id: str):
-        """Accept a new WebSocket connection."""
-        await websocket.accept()
-        
+        """Register an accepted WebSocket connection. `user_id` must come from a verified token."""
+        self.connection_users[websocket] = user_id
         if session_id not in self.active_connections:
             self.active_connections[session_id] = set()
         
@@ -40,6 +51,7 @@ class ConnectionManager:
     
     def disconnect(self, websocket: WebSocket, session_id: str):
         """Remove a WebSocket connection."""
+        self.connection_users.pop(websocket, None)
         if session_id in self.active_connections:
             self.active_connections[session_id].discard(websocket)
             
@@ -57,12 +69,15 @@ class ConnectionManager:
             logger.warning(f"Error sending message to WebSocket: {e}")
     
     async def broadcast_to_session(self, session_id: str, message: dict):
-        """Broadcast a message to all connections in a session."""
-        if session_id not in self.active_connections:
+        """Send a message to the connections of the user who started this run."""
+        owner = self.session_owners.get(session_id)
+        if owner is None or session_id not in self.active_connections:
             return
         
         disconnected = set()
-        for connection in self.active_connections[session_id]:
+        for connection in list(self.active_connections[session_id]):
+            if self.connection_users.get(connection) != owner:
+                continue
             try:
                 await connection.send_json(message)
             except Exception:

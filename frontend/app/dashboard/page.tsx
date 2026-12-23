@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { projectsAPI, repositoriesAPI } from '../../api-client';
+import { userErrorMessage } from '../../lib/apiError';
 import { Sidebar } from '../../components/Sidebar';
 import { LoadingScreen } from '../../components/LoadingScreen';
 import { ThemeToggle } from '../../components/ThemeToggle';
@@ -121,6 +122,7 @@ export default function Dashboard() {
       router.push(`/repositories/${created.id}`);
     } catch (e) {
       console.error(e);
+      alert(userErrorMessage(e, 'Could not add the repository. Please try again.'));
     } finally {
       setCreatingRepo(false);
     }
