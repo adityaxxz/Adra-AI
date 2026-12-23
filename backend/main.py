@@ -12,7 +12,7 @@ from sqlalchemy import select, func, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from prometheus_fastapi_instrumentator import Instrumentator
 from typing import Optional, List, Dict, Literal
-from pydantic import BaseModel, ValidationError, Field
+from pydantic import BaseModel, ConfigDict, ValidationError, Field
 import os
 import re
 import uuid
@@ -43,6 +43,7 @@ from backend.feedback_store import save_feedback
 from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_session, is_sampled
 from backend.guardrails import check_prompt, enforce_rate_limit
 from backend.edit_review import apply_review
+from backend.chat_store import delete_chat, get_chat, list_chats, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import is_own_file
 from agent.repository.service import index_repository
@@ -256,6 +257,18 @@ class EditReviewRequest(BaseModel):
     reject: List[str] = Field(default_factory=list)
     # Hand-edited content for accepted files, {path: text}; written over the agent's version.
     edited: Dict[str, str] = Field(default_factory=dict)
+
+
+class ChatMessageIn(BaseModel):
+    """A message as the chat page built it. Only the id matters here; the rest is stored as sent."""
+    model_config = ConfigDict(extra="allow")
+    id: str = Field(min_length=1, max_length=100)
+
+
+class ChatSaveRequest(BaseModel):
+    title: str
+    messages: List[ChatMessageIn] = Field(min_length=1)   # only the ones added or changed
+    origin: Optional[str] = None                          # the browser tab saving it, so it can skip its own update
 
 
 class GenerationRequest(BaseModel):
@@ -840,6 +853,7 @@ async def get_repository(
     if rehydrated_path != repository.local_path:
         repository.local_path = rehydrated_path
         await db.commit()
+        await db.refresh(repository)   # the commit expired updated_at, which the response includes
 
     files = {}
     if repository.local_path and os.path.exists(repository.local_path):
@@ -1270,6 +1284,89 @@ async def upload_folder(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to upload folder: {str(e)}"
         )
+
+
+# =========================
+# Chat Endpoints
+# =========================
+
+# Every page keeps a socket open at /ws/chats; a change made in one browser is announced on it to the user's others.
+CHATS_CHANNEL = "chats"
+MAX_CHAT_SAVE_BYTES = 10 * 1024 * 1024   # an edit's reply carries each file before and after
+
+
+async def _own_repository(repository_id: str, current_user: dict, db: AsyncSession) -> str:
+    owned = (await db.execute(select(Repository.id).where(
+        Repository.id == repository_id, Repository.user_id == current_user["sub"]))).scalar_one_or_none()
+    if owned is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    return owned
+
+
+async def _announce_chat(user_id: str, repository_id: str, chat_id: str, origin: Optional[str]) -> None:
+    await manager.send_to_user(user_id, CHATS_CHANNEL, {
+        "type": "chat_changed", "repository_id": repository_id, "chat_id": chat_id, "origin": origin,
+    })
+
+
+@app.get("/repositories/{repository_id}/chats")
+async def list_repository_chats(
+    repository_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """The user's chats about a repository, newest first, without their messages."""
+    await _own_repository(repository_id, current_user, db)
+    return await list_chats(db, user_id=current_user["sub"], repository_id=repository_id)
+
+
+@app.get("/repositories/{repository_id}/chats/{chat_id}")
+async def get_repository_chat(
+    repository_id: str,
+    chat_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    chat = await get_chat(db, chat_id=chat_id, user_id=current_user["sub"], repository_id=repository_id)
+    if chat is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    return {"id": chat.id, "title": chat.title, "messages": chat.messages, "updatedAt": chat.updated_at.isoformat()}
+
+
+@app.put("/repositories/{repository_id}/chats/{chat_id}")
+async def save_repository_chat(
+    http_request: Request,
+    repository_id: str,
+    chat_id: str,
+    request: ChatSaveRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Add or update messages in a chat, creating it on the first save."""
+    if len(await http_request.body()) > MAX_CHAT_SAVE_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="This message is too large to save")
+    await _own_repository(repository_id, current_user, db)
+    saved = await save_chat(
+        db, chat_id=chat_id, user_id=current_user["sub"], repository_id=repository_id,
+        title=request.title, messages=[m.model_dump() for m in request.messages],
+    )
+    if not saved:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    await _announce_chat(current_user["sub"], repository_id, chat_id, request.origin)
+    return {"saved": True}
+
+
+@app.delete("/repositories/{repository_id}/chats/{chat_id}")
+async def delete_repository_chat(
+    repository_id: str,
+    chat_id: str,
+    origin: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    await delete_chat(db, chat_id=chat_id, user_id=current_user["sub"], repository_id=repository_id)
+    await _announce_chat(current_user["sub"], repository_id, chat_id, origin)
+    return {"deleted": True}
 
 
 # =========================

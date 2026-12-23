@@ -135,6 +135,23 @@ class Session(Base):
     user = relationship("User", back_populates="sessions")
 
 
+class Chat(Base):
+    """One conversation about a repository, as the chat page shows it (see backend/chat_store.py).
+
+    Not `Session`: that is one agent run, and a chat has a run per question."""
+    __tablename__ = "chats"
+
+    id = Column(String, primary_key=True)  # made by the browser
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    repository_id = Column(String, ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    title = Column(String, nullable=False)
+    messages = Column(JSON, nullable=False, default=list)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class AgentRun(Base):
     """One execution of an agent graph (generation / editing / Q&A), with what it cost.
 

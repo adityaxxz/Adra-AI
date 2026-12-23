@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { getChatSessions, deleteChatSession, ChatSession } from '../lib/chatStorage';
+import { listChats, deleteChat, onChatsChanged, type ChatSummary } from '../lib/chatStorage';
 
 interface Project {
   id: string;
@@ -146,7 +146,7 @@ interface RepoChatSectionProps {
 
 function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession, onNewChat, repoPath, isMostRecent }: RepoChatSectionProps) {
   const [open, setOpen] = useState(isActiveRepo);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [sessions, setSessions] = useState<ChatSummary[]>([]);
   const router = useRouter();
 
   // Restore after mount: localStorage doesn't exist during the server render.
@@ -162,27 +162,22 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
     if (next) router.push(repoPath);
   };
 
+  // Load the list while it's open, and again whenever a chat changes here or in another browser
   useEffect(() => {
-    if (open) {
-      setSessions(getChatSessions(repo.id).slice(0, 6));
-    }
-  }, [open, repo.id, isActiveRepo]);
-
-  // Refresh sessions when this is the active repo (chat updated)
-  useEffect(() => {
-    if (isActiveRepo) {
-      const interval = setInterval(() => {
-        setSessions(getChatSessions(repo.id).slice(0, 6));
-      }, 2000);
-      return () => clearInterval(interval);
-    }
-  }, [isActiveRepo, repo.id]);
+    if (!open) return;
+    let current = true;
+    const refresh = () => listChats(repo.id).then(chats => { if (current) setSessions(chats.slice(0, 6)); });
+    refresh();
+    const unsubscribe = onChatsChanged(change => {
+      if (!change.repositoryId || change.repositoryId === repo.id) refresh();
+    });
+    return () => { current = false; unsubscribe(); };
+  }, [open, repo.id]);
 
   const handleDeleteSession = (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation();
     e.preventDefault();
-    deleteChatSession(repo.id, sessionId);
-    setSessions(prev => prev.filter(s => s.id !== sessionId));
+    deleteChat(repo.id, sessionId).catch(() => alert('Could not delete the chat. Please try again.'));
   };
 
   return (

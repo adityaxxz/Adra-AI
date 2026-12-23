@@ -94,6 +94,17 @@ def test_cloning_turns_links_into_plain_text_files(tmp_path):
     assert subprocess.run(["git", "config", "core.symlinks"], cwd=cloned, capture_output=True, text=True).stdout.strip() == "false"
 
 
+@pytest.mark.integration
+async def test_a_repository_opens_right_after_its_folder_moves(client, db_session_maker):
+    """Saving the new folder expired `updated_at`, and reading it for the response failed with a 500."""
+    async with db_session_maker() as db:
+        db.add(Repository(id="moved", user_id="u1", name="r", provider="github", collection_name="c", files={"a.py": "1"}))
+        await db.commit()
+    r = await client.get("/repositories/moved")
+    assert r.status_code == 200, r.text
+    assert r.json()["files"] == {"a.py": "1"}
+
+
 # ---------------------------------------------------------------- POST /upload-folder
 
 @pytest.mark.integration

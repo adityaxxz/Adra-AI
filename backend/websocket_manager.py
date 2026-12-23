@@ -68,6 +68,12 @@ class ConnectionManager:
         except Exception as e:
             logger.warning(f"Error sending message to WebSocket: {e}")
     
+    async def send_to_user(self, user_id: str, channel: str, message: dict):
+        """Send a message to every browser this user has open on `channel` (a socket at /ws/<channel>)."""
+        for connection in list(self.active_connections.get(channel, ())):
+            if self.connection_users.get(connection) == user_id:
+                await self.send_personal_message(message, connection)
+
     async def broadcast_to_session(self, session_id: str, message: dict):
         """Send a message to the connections of the user who started this run."""
         owner = self.session_owners.get(session_id)

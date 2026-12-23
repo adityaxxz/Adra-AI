@@ -181,6 +181,16 @@ export const generationAPI = {
   },
 };
 
+// Chats about a repository, saved to the user's account (lib/chatStorage.ts is what the app uses)
+export const chatsAPI = {
+  list: async (repositoryId: string) => (await api.get(`/repositories/${repositoryId}/chats`)).data,
+  get: async (repositoryId: string, chatId: string) => (await api.get(`/repositories/${repositoryId}/chats/${chatId}`)).data,
+  save: async (repositoryId: string, chatId: string, data: { title: string; messages: object[]; origin: string }) =>
+    (await api.put(`/repositories/${repositoryId}/chats/${chatId}`, data)).data,
+  delete: async (repositoryId: string, chatId: string, origin: string) =>
+    (await api.delete(`/repositories/${repositoryId}/chats/${chatId}`, { params: { origin } })).data,
+};
+
 export const feedbackAPI = {
   // Rate the run behind a chat message (one run per backend session). Rating again replaces it.
   submit: async (data: { session_id: string; rating: 'up' | 'down'; comment?: string }) => {

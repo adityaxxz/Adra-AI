@@ -14,10 +14,13 @@ import { IndexingBanner, type IndexStage } from '../../../components/IndexingBan
 import { ChatMessage, TypingIndicator } from '../../../components/ChatMessage';
 import type { ResolveDecision } from '../../../components/EditedFilesReview';
 import {
-  getChatSession,
-  saveChatSession,
+  listChats,
+  getChat,
+  saveMessages,
   createNewSession,
-  appendMessage,
+  newMessage,
+  withMessages,
+  onChatsChanged,
   getActiveSessionId,
   setActiveSessionId,
   type ChatSession,
@@ -93,6 +96,11 @@ function RepositoryPageInner() {
   // Chat session state
   const [currentSession, setCurrentSession] = useState<ChatSession>(() => createNewSession());
   const [activeSessionId, setActiveSessionIdState] = useState<string | null>(null);
+  const [chatLoaded, setChatLoaded] = useState(false);
+  const currentSessionRef = useRef(currentSession);
+  currentSessionRef.current = currentSession;
+  const wantedChatRef = useRef<string | null>(null);   // the chat last asked for; a slower, older load is ignored
+  const runChatRef = useRef<ChatSession | null>(null); // the chat the current run was asked in; its reply goes there
 
   // UI state
   const [mode, setMode] = useState<Mode>('ask');
@@ -128,35 +136,55 @@ function RepositoryPageInner() {
     loadSidebarData();
   }, [repositoryId]);
 
-  // Restore session from URL param or last active
+  const showChat = (chat: ChatSession) => {
+    wantedChatRef.current = chat.id;
+    setCurrentSession(chat);
+    setActiveSessionIdState(chat.id);
+    setActiveSessionId(repositoryId, chat.id);
+  };
+
+  // Open the chat in the URL, else the one last open here, else (a browser new to this repository) the most recent.
   useEffect(() => {
-    const urlSessionId = searchParams.get('session');
-    if (urlSessionId) {
-      const session = getChatSession(repositoryId, urlSessionId);
-      if (session) {
-        setCurrentSession(session);
-        setActiveSessionIdState(urlSessionId);
-        setActiveSessionId(repositoryId, urlSessionId);
-        return;
+    let current = true;
+    setChatLoaded(false);
+    (async () => {
+      let chat: ChatSession | null = null;
+      try {
+        const lastId = getActiveSessionId(repositoryId);
+        for (const id of [searchParams.get('session'), lastId]) {
+          if (id && !chat) chat = await getChat(repositoryId, id);
+        }
+        if (!chat && !lastId) {
+          const [latest] = await listChats(repositoryId);
+          if (latest) chat = await getChat(repositoryId, latest.id);
+        }
+      } catch (e) {
+        console.error(e);
       }
-    }
-    // Try last active session
-    const lastId = getActiveSessionId(repositoryId);
-    if (lastId) {
-      const session = getChatSession(repositoryId, lastId);
-      if (session) {
-        setCurrentSession(session);
-        setActiveSessionIdState(lastId);
-        return;
-      }
-    }
-    // Create fresh session
-    const fresh = createNewSession();
-    setCurrentSession(fresh);
-    setActiveSessionIdState(fresh.id);
-    saveChatSession(repositoryId, fresh);
-    setActiveSessionId(repositoryId, fresh.id);
+      if (!current) return;
+      showChat(chat ?? createNewSession());
+      setChatLoaded(true);
+    })();
+    return () => { current = false; };
   }, [repositoryId]);
+
+  // Follow changes made to the open chat elsewhere: another tab, or another browser signed in to this account.
+  useEffect(() => onChatsChanged(async change => {
+    const open = currentSessionRef.current;
+    if (change.own && !change.deleted) return;
+    if (change.repositoryId && change.repositoryId !== repositoryId) return;
+    if (change.chatId && change.chatId !== open.id) return;
+    if (!open.messages.length) return;       // a new chat isn't saved until its first message
+    try {
+      const chat = change.deleted ? null : await getChat(repositoryId, open.id);
+      if (wantedChatRef.current !== open.id) return;
+      if (!chat) { handleNewChat(); return; }   // deleted
+      setCurrentSession(prev => (prev.id === chat.id ? withMessages(prev, chat.messages) : prev));
+      if (withMessages(open, chat.messages) !== open && chat.messages.some(m => m.editedFiles)) loadRepository();
+    } catch {
+      // Unreachable for now; the next change or a reconnect tries again
+    }
+  }), [repositoryId]);
 
   // The "Repository indexed" confirmation clears itself after a few seconds.
   useEffect(() => {
@@ -384,7 +412,7 @@ function RepositoryPageInner() {
   // another chat (animating across a long history is slow); animate only for new messages.
   const lastScrolledSession = useRef<string | null>(null);
   useEffect(() => {
-    if (loading) return;
+    if (loading || !chatLoaded) return;
     const jump = lastScrolledSession.current !== currentSession.id;
     lastScrolledSession.current = currentSession.id;
     chatEndRef.current?.scrollIntoView({ behavior: jump ? 'auto' : 'smooth' });
@@ -392,7 +420,7 @@ function RepositoryPageInner() {
     // Diffs mount asynchronously (Monaco) and grow the page after the first jump; land again once they have.
     const t = setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'auto' }), 600);
     return () => clearTimeout(t);
-  }, [currentSession.id, currentSession.messages, isProcessing, loading]);
+  }, [currentSession.id, currentSession.messages, isProcessing, loading, chatLoaded]);
 
   // Auto-resize textarea
   const autoResize = useCallback(() => {
@@ -442,6 +470,14 @@ function RepositoryPageInner() {
   };
 
   // ---- Session helpers ----
+  // Add messages to a chat, or replace the ones with the same id: on screen if it's the open one, and in the account.
+  const putMessages = (chat: ChatSession, changed: ChatMessageType[]): ChatSession => {
+    const updated = withMessages(chat, changed);
+    setCurrentSession(prev => (prev.id === chat.id ? withMessages(prev, changed) : prev));
+    saveMessages(repositoryId, updated, changed);
+    return updated;
+  };
+
   // `runSessionId` is the backend session that produced the reply; only replies from a real run get rating buttons.
   const addAssistantMessage = (
     content: string,
@@ -449,12 +485,9 @@ function RepositoryPageInner() {
     runSessionId?: string,
     originalFiles?: Record<string, string | null>
   ) => {
-    const msg: ChatMessageType = { role: 'assistant', content, editedFiles, runSessionId, originalFiles };
-    setCurrentSession(prev => {
-      const updated = appendMessage(prev, msg);
-      saveChatSession(repositoryId, updated);
-      return updated;
-    });
+    putMessages(runChatRef.current ?? currentSession, [
+      newMessage({ role: 'assistant', content, editedFiles, runSessionId, originalFiles }),
+    ]);
     setIsProcessing(false);
     setProgressText(null);
   };
@@ -462,76 +495,52 @@ function RepositoryPageInner() {
   // A failed run's reply, with what was asked so "Try again" can resend it.
   const addFailureMessage = (content: string) => {
     const retry = lastRequestRef.current ?? undefined;
-    setCurrentSession(prev => {
-      const updated = appendMessage(prev, { role: 'assistant', content, retry });
-      saveChatSession(repositoryId, updated);
-      return updated;
-    });
+    putMessages(runChatRef.current ?? currentSession, [newMessage({ role: 'assistant', content, retry })]);
     setIsProcessing(false);
     setProgressText(null);
   };
 
   const handleRate = async (idx: number, rating: 'up' | 'down') => {
-    const runSessionId = currentSession.messages[idx]?.runSessionId;
-    if (!runSessionId) return;
-    await feedbackAPI.submit({ session_id: runSessionId, rating });   // throws on failure; the button shows the error
-    setCurrentSession(prev => {
-      const updated = { ...prev, messages: prev.messages.map((m, i) => (i === idx ? { ...m, rating } : m)) };
-      saveChatSession(repositoryId, updated);
-      return updated;
-    });
+    const message = currentSession.messages[idx];
+    if (!message?.runSessionId) return;
+    await feedbackAPI.submit({ session_id: message.runSessionId, rating });   // throws on failure; the button shows the error
+    putMessages(currentSession, [{ ...message, rating }]);
   };
 
   // Accept/reject the files one reply edited. Returns the paths the server left alone
   // because they changed since that run. Throws if the decision couldn't be saved.
   const handleResolveEdits = async (idx: number, decision: ResolveDecision): Promise<string[]> => {
-    const runSessionId = currentSession.messages[idx]?.runSessionId;
-    if (!runSessionId) throw new Error('This reply has no run to resolve');
-    const { review, conflicts } = await editsAPI.resolve(repositoryId, runSessionId, decision);
+    const message = currentSession.messages[idx];
+    if (!message?.runSessionId) throw new Error('This reply has no run to resolve');
+    const { review, conflicts } = await editsAPI.resolve(repositoryId, message.runSessionId, decision);
     // A hand-edited file is saved as you edited it; keep the card showing that, not the agent's version.
     const saved = Object.fromEntries(
       Object.entries(decision.edited).filter(([p]) => review[p] === 'accepted' && !conflicts.includes(p))
     );
-    setCurrentSession(prev => {
-      const updated = {
-        ...prev,
-        messages: prev.messages.map((m, i) =>
-          i === idx ? { ...m, editReview: review, editedFiles: { ...m.editedFiles, ...saved } } : m
-        ),
-      };
-      saveChatSession(repositoryId, updated);
-      return updated;
-    });
+    putMessages(currentSession, [{ ...message, editReview: review, editedFiles: { ...message.editedFiles, ...saved } }]);
     loadRepository();   // a rejection changes the repo's files; refresh the file list/contents
     return conflicts;
   };
 
   const addUserMessage = (content: string) => {
-    const msg: ChatMessageType = { role: 'user', content };
-    setCurrentSession(prev => {
-      const updated = appendMessage(prev, msg);
-      saveChatSession(repositoryId, updated);
-      return updated;
-    });
+    runChatRef.current = putMessages(currentSession, [newMessage({ role: 'user', content })]);
   };
 
   const handleNewChat = () => {
-    const fresh = createNewSession();
-    saveChatSession(repositoryId, fresh);
-    setActiveSessionId(repositoryId, fresh.id);
-    setCurrentSession(fresh);
-    setActiveSessionIdState(fresh.id);
+    showChat(createNewSession());
     setInput('');
     setIsProcessing(false);
     router.replace(`/repositories/${repositoryId}`);
   };
 
-  const handleSelectSession = (sid: string) => {
-    const session = getChatSession(repositoryId, sid);
-    if (session) {
-      setCurrentSession(session);
-      setActiveSessionIdState(sid);
-      setActiveSessionId(repositoryId, sid);
+  const handleSelectSession = async (sid: string) => {
+    wantedChatRef.current = sid;
+    try {
+      const chat = await getChat(repositoryId, sid);
+      if (chat && wantedChatRef.current === sid) showChat(chat);
+    } catch (e) {
+      console.error(e);
+      alert('Could not open that chat. Please try again.');
     }
   };
 
@@ -646,7 +655,7 @@ function RepositoryPageInner() {
   };
 
   // ---- Render ----
-  if (loading) {
+  if (loading || !chatLoaded) {
     return (
       <div className="loading-screen">
         <div className="flex flex-col items-center gap-4">
