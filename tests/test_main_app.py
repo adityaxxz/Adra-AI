@@ -17,8 +17,7 @@ def test_health_is_503_and_names_each_failing_dependency():
     assert r.status_code == 503, "a static 200 is a false green"
     body = r.json()
     assert body["status"] == "degraded"
-    assert body["checks"]["database"].startswith("error")
-    assert body["checks"]["vector_store"].startswith("error")
+    assert body["checks"] == {"database": "error", "vector_store": "error"}, "this page is public: no hosts, users or messages"
 
 
 def test_metrics_endpoint_serves_http_and_adra_metric_families():

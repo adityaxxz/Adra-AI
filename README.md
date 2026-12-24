@@ -192,7 +192,7 @@ flowchart LR
 - **Context-aware planning** — Leverages existing code patterns and structure when planning changes
 
 ### SaaS Platform Features
-- **OAuth authentication** — Secure sign-in with Google and GitHub; JWTs signed with HS256 via `python-jose` with 24-hour expiry
+- **OAuth authentication** — Secure sign-in with Google and GitHub; JWTs signed with HS256 via `PyJWT`, valid for 7 days
 - **User management** — Multi-tenant support with user-specific projects and repositories; role-based access (`UserRole.USER` / `UserRole.ADMIN`)
 - **Admin bypass** — Configurable `ADMIN_EMAILS` list to exempt specific accounts from the project and repository count limits (the per-user request limits below apply to everyone)
 - **Project management** — Create, view, and manage generated projects; files stored as structured JSON in PostgreSQL
@@ -221,7 +221,7 @@ flowchart LR
 | Embeddings | Google Gemini Embedding (`models/gemini-embedding-001`) |
 | Observability | LangSmith, Langfuse (tracing & debugging), run metrics in PostgreSQL |
 | Evaluation | Golden dataset + harness, Gemini LLM judge (`gemini-3.5-flash-lite`), manual CI quality gate, online grading |
-| Authentication | OAuth 2.0 (Google, GitHub), JWT (HS256 via python-jose) |
+| Authentication | OAuth 2.0 (Google, GitHub), JWT (HS256 via PyJWT) |
 | Real-time | WebSockets |
 | Deployment | Heroku (container stack, Basic dyno), Vercel |
 | CI/CD | GitHub Actions (tests, type-check, build on every push; manual eval gate), Heroku Git (`git push heroku main`), Vercel (deploys from GitHub) |

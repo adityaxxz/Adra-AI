@@ -21,7 +21,7 @@ VARS_TO_SYNC=(
   # POSTGRES_PASSWORD is a droplet/local-only var not read by the backend on Heroku.
   QDRANT_URL
   QDRANT_API_KEY
-  SECRET_KEY
+  # SECRET_KEY isn't either: an old one in .env.prod would replace the live key and sign everyone out.
   GOOGLE_OAUTH_CLIENT_ID
   GOOGLE_OAUTH_CLIENT_SECRET
   GITHUB_OAUTH_CLIENT_ID

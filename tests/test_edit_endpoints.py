@@ -139,3 +139,45 @@ async def test_resolve_404s_for_someone_elses_session(client, db_session_maker, 
         await _seed(db, tmp_path, {}, session_result=_run_result(), session_owner="u2")
     r = await client.post("/repositories/r1/edits/s1/resolve", json={"reject": ["a.py"]})
     assert r.status_code == 404
+
+
+async def test_a_review_waits_until_the_running_edit_has_finished(client, db_session_maker, tmp_path, monkeypatch):
+    """Both write files and then save the whole list of them: at once, the review would drop what the edit had just saved."""
+    (tmp_path / "a.py").write_text("new a", encoding="utf-8")
+    (tmp_path / "new.txt").write_text("created", encoding="utf-8")
+    async with db_session_maker() as db:
+        await _seed(db, tmp_path, {"a.py": "new a", "new.txt": "created"}, session_result=_run_result())
+    monkeypatch.setattr(M, "async_session", db_session_maker)
+    reject = lambda: client.post("/repositories/r1/edits/s1/resolve", json={"reject": ["a.py"]})
+    during, reindexing = [], []
+
+    async def run(**kwargs):
+        during.append(await reject())
+        (tmp_path / "b.py").write_text("from the second edit", encoding="utf-8")
+        return {"success": True, "edited_files": {"b.py": "from the second edit"}, "original_files": {"b.py": None}}
+
+    async def refresh(*args):
+        if not reindexing:
+            reindexing.append(await reject())        # the user has the result already, and may answer at once
+    monkeypatch.setattr(M.task_manager, "execute_repository_editing", run)
+    monkeypatch.setattr(M, "refresh_repository_index", refresh)
+
+    started = await client.post("/generate", json={"prompt": "x", "mode": "editing", "repository_id": "r1"})
+    assert started.status_code == 200
+    assert during[0].status_code == 409 and "Another edit is running" in during[0].json()["message"]
+    assert reindexing[0].status_code == 200 and (tmp_path / "a.py").read_text(encoding="utf-8") == "old a"
+    async with db_session_maker() as db:
+        assert (await db.get(Repository, "r1")).files == {"a.py": "old a", "new.txt": "created", "b.py": "from the second edit"}
+
+
+async def test_a_failed_edit_does_not_block_reviews_forever(client, db_session_maker, tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_text("new a", encoding="utf-8")
+    async with db_session_maker() as db:
+        await _seed(db, tmp_path, {"a.py": "new a"}, session_result=_run_result())
+    monkeypatch.setattr(M, "async_session", db_session_maker)
+
+    async def dies(**kwargs):
+        raise RuntimeError("lost connection")
+    monkeypatch.setattr(M.task_manager, "execute_repository_editing", dies)
+    await client.post("/generate", json={"prompt": "x", "mode": "editing", "repository_id": "r1"})
+    assert (await client.post("/repositories/r1/edits/s1/resolve", json={"accept": ["a.py"]})).status_code == 200

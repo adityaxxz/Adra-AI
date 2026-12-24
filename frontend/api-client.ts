@@ -283,14 +283,14 @@ export const editsAPI = {
     sessionId: string,
     data: { accept: string[]; reject: string[]; edited: Record<string, string> }
   ): Promise<{ review: Record<string, 'pending' | 'accepted' | 'rejected'>; conflicts: string[] }> => {
-    // The run's result is saved just after the WebSocket `complete` frame, so an
-    // immediate click can briefly 404; retry a couple of times before giving up.
+    // The run's result is saved just after the WebSocket `complete` frame, so an immediate click can briefly get a
+    // 404 or "another edit is running" (409); retry a couple of times before giving up.
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await api.post(`/repositories/${repositoryId}/edits/${sessionId}/resolve`, data);
         return response.data;
       } catch (e: any) {
-        if (e?.response?.status !== 404 || attempt >= 2) throw e;
+        if (![404, 409].includes(e?.response?.status) || attempt >= 2) throw e;
         await new Promise(r => setTimeout(r, 1000));
       }
     }

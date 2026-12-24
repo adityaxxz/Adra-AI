@@ -1,10 +1,11 @@
 from dotenv import load_dotenv
 load_dotenv()
 
+import logging
+
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from jose import JWTError, jwt
-from passlib.context import CryptContext
 from datetime import datetime, timedelta
 from typing import Optional, Dict
 import os
@@ -12,12 +13,24 @@ import httpx
 from pydantic import BaseModel
 
 
+logger = logging.getLogger(__name__)
+
 # Security
 security = HTTPBearer()
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # Configuration
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
+DEV_SECRET_KEY = "your-secret-key-change-in-production"   # public: anyone could sign in as anyone with it
+
+
+def load_secret_key(env) -> str:
+    """The key that signs logins. In production (Heroku sets DYNO) the app must not start without a real one."""
+    key = env.get("SECRET_KEY") or DEV_SECRET_KEY
+    if "DYNO" in env and (key == DEV_SECRET_KEY or len(key) < 32):
+        raise RuntimeError("SECRET_KEY is missing, public or shorter than 32 characters. Set a random one before starting.")
+    return key
+
+
+SECRET_KEY = load_secret_key(os.environ)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days; when it runs out the frontend sends the user to sign in again (api-client.ts)
 
@@ -69,7 +82,7 @@ def verify_token(token: str) -> Dict:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         return payload
-    except JWTError:
+    except jwt.PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
@@ -301,7 +314,5 @@ async def oauth_callback(provider: str, code: str, redirect_uri: str) -> Token:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"OAuth callback failed: {str(e)}"
-        )
+        logger.error(f"Sign-in with {provider} failed: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Sign-in failed. Please try again.")

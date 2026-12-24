@@ -358,7 +358,7 @@ async def health_check(request: Request):
         checks["database"] = "ok"
     except Exception as e:
         logger.error(f"Health check: database probe failed: {e}", exc_info=True)
-        checks["database"] = f"error: {e}"
+        checks["database"] = "error"          # why is in the logs: this page is public
 
     try:
         from agent.repository.vector_store import client as qdrant_client
@@ -366,7 +366,7 @@ async def health_check(request: Request):
         checks["vector_store"] = "ok"
     except Exception as e:
         logger.error(f"Health check: vector store probe failed: {e}", exc_info=True)
-        checks["vector_store"] = f"error: {e}"
+        checks["vector_store"] = "error"
 
     healthy = all(v == "ok" for v in checks.values())
     body = {
@@ -752,7 +752,7 @@ async def delete_project(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete project: {str(e)}"
+            detail="Could not delete the project. Please try again."
         )
 
 
@@ -1258,7 +1258,7 @@ async def delete_repository(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete repository: {str(e)}"
+            detail="Could not delete the repository. Please try again."
         )
 
 
@@ -1358,11 +1358,11 @@ async def upload_folder(
         shutil.rmtree(upload_dir, ignore_errors=True)
         raise
     except Exception as e:
-        # Clean up on error
+        logger.error(f"Folder upload failed: {e}", exc_info=True)
         shutil.rmtree(upload_dir, ignore_errors=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to upload folder: {str(e)}"
+            detail="Could not save the folder. Please try again."
         )
 
 
@@ -1510,6 +1510,11 @@ async def refresh_repository_index(repo_path: Optional[str], collection_name: Op
 # A second one (from another tab or browser) waits its turn, then works from the files the first one left.
 edit_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
+# A review (accept/reject) and an edit both change files and then save the repository's whole list of them: at the same
+# time, one would undo the other. Reviews take turns; none happens while a run is writing.
+review_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+repositories_being_edited: set[str] = set()
+
 
 async def _run_generation_task(
     mode: SessionMode,
@@ -1563,24 +1568,29 @@ async def _run_generation_task(
                 if edit_locks[repository_id].locked():
                     await manager.broadcast_progress(session_id, step="progress", message="Waiting for the edit before this one to finish")
                 async with edit_locks[repository_id]:
-                    task_result = await task_manager.execute_repository_editing(
-                        session_id=session_id,
-                        user_prompt=prompt,
-                        repo_path=repo_path,
-                        collection_name=collection_name,
-                        recursion_limit=recursion_limit
-                    )
-
-                    # Persist edited file contents so they survive a disk wipe even if a
-                    # full re-index never runs again before the next restart.
-                    if task_result.get("success") and task_result.get("edited_files") and repository_id:
-                        result = await db.execute(
-                            select(Repository).where(Repository.id == repository_id)
+                    async with review_locks[repository_id]:
+                        repositories_being_edited.add(repository_id)
+                    try:
+                        task_result = await task_manager.execute_repository_editing(
+                            session_id=session_id,
+                            user_prompt=prompt,
+                            repo_path=repo_path,
+                            collection_name=collection_name,
+                            recursion_limit=recursion_limit
                         )
-                        repository = result.scalar_one_or_none()
-                        if repository:
-                            repository.files = {**(repository.files or {}), **task_result["edited_files"]}
-                            await db.commit()
+
+                        # Persist edited file contents so they survive a disk wipe even if a
+                        # full re-index never runs again before the next restart.
+                        if task_result.get("success") and task_result.get("edited_files") and repository_id:
+                            result = await db.execute(
+                                select(Repository).where(Repository.id == repository_id)
+                            )
+                            repository = result.scalar_one_or_none()
+                            if repository:
+                                repository.files = {**(repository.files or {}), **task_result["edited_files"]}
+                                await db.commit()
+                    finally:
+                        repositories_being_edited.discard(repository_id)
                     # The run wrote to disk (the user already has the result): re-index so later questions see the new code.
                     if task_result.get("success") and task_result.get("edited_files"):
                         await refresh_repository_index(repo_path, collection_name)
@@ -1888,6 +1898,13 @@ async def resolve_edits(
     db: AsyncSession = Depends(get_db)
 ):
     """Accept or reject the files one editing run changed (rejecting restores the pre-edit content)."""
+    async with review_locks[repository_id]:
+        if repository_id in repositories_being_edited:   # a run takes minutes: don't wait for it
+            raise HTTPException(status.HTTP_409_CONFLICT, "Another edit is running on this repository. Please try again when it has finished.")
+        return await _resolve_edits(repository_id, session_id, request, background_tasks, current_user, db)
+
+
+async def _resolve_edits(repository_id, session_id, request, background_tasks, current_user, db) -> dict:
     result = await db.execute(
         select(Session).where(
             Session.id == session_id,

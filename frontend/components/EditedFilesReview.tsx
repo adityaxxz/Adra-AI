@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import { userErrorMessage } from '../lib/apiError';
 import { languageOf } from '../lib/fileLanguage';
 import { defineEditorThemes, editorTheme } from '../lib/editorTheme';
 import { useTheme } from '../lib/theme';
@@ -179,8 +180,8 @@ export function EditedFilesReview({ editedFiles, originalFiles, review, onResolv
         if (content !== editedFiles[p]) edited[p] = content;
       }
       setSkipped(await onResolve({ accept, reject, edited }));
-    } catch {
-      setError("Couldn't save that decision. Try again.");
+    } catch (e) {
+      setError(userErrorMessage(e, "Couldn't save that decision. Try again."));
     } finally {
       setBusy(false);
     }
