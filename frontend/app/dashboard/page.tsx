@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { projectsAPI, repositoriesAPI, UploadTooLarge } from '../../api-client';
+import { projectsAPI, repositoriesAPI } from '../../api-client';
 import { userErrorMessage } from '../../lib/apiError';
 import { Sidebar } from '../../components/Sidebar';
 import { LoadingScreen } from '../../components/LoadingScreen';
@@ -145,9 +145,7 @@ export default function Dashboard() {
           loadData();
           router.push(`/repositories/${uploadResult.repository_id}`);
         } catch (error) {
-          alert(error instanceof UploadTooLarge
-            ? error.message
-            : userErrorMessage(error, 'Failed to upload folder. Please try again.'));
+          alert(userErrorMessage(error, 'Failed to upload folder. Please try again.'));
         }
       }
     };

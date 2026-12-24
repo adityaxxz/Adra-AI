@@ -29,7 +29,7 @@ function GoogleCallbackContent() {
       }
 
       try {
-        const data = await authAPI.handleCallback('google', code);
+        const data = await authAPI.handleCallback('google', code, searchParams.get('state'));
         
         // Store token
         localStorage.setItem('token', data.access_token);

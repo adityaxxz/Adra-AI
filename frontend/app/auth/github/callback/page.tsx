@@ -29,7 +29,7 @@ function GitHubCallbackContent() {
       }
 
       try {
-        const data = await authAPI.handleCallback('github', code);
+        const data = await authAPI.handleCallback('github', code, searchParams.get('state'));
         
         // Store token
         localStorage.setItem('token', data.access_token);

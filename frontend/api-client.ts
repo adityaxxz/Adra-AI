@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { UserError } from './lib/apiError';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -36,6 +37,10 @@ api.interceptors.response.use(
   },
 );
 
+// The sign-in this tab started. Google and GitHub send `state` back with the user; without the check, a link could
+// finish an attacker's sign-in here, and the user would work (and upload code) inside the attacker's account.
+const OAUTH_STATE_KEY = 'adra_oauth_state';
+
 // Auth API
 export const authAPI = {
   getAuthUrl: async (provider: 'google' | 'github') => {
@@ -43,10 +48,19 @@ export const authAPI = {
     const response = await api.get(`/auth/${provider}/login`, {
       params: { redirect_uri: redirectUri }
     });
-    return response.data.authorization_url;
+    const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem(OAUTH_STATE_KEY, state);
+    const url = new URL(response.data.authorization_url);
+    url.searchParams.set('state', state);
+    return url.toString();
   },
 
-  handleCallback: async (provider: 'google' | 'github', code: string) => {
+  handleCallback: async (provider: 'google' | 'github', code: string, state: string | null) => {
+    const expected = sessionStorage.getItem(OAUTH_STATE_KEY);
+    sessionStorage.removeItem(OAUTH_STATE_KEY);
+    if (!expected || state !== expected) {
+      throw new UserError("This sign-in wasn't started here, or it took too long. Please try again.");
+    }
     const redirectUri = `${window.location.origin}/auth/${provider}/callback`;
     const response = await api.get(`/auth/${provider}/callback`, {
       params: { code, redirect_uri: redirectUri }
@@ -102,7 +116,6 @@ const SKIP_UPLOAD_DIRS = new Set(['.git', '.venv', 'venv', '__pycache__', 'node_
 const MAX_UPLOAD_FILES = 1000;
 const MAX_UPLOAD_MB = 25;
 
-export class UploadTooLarge extends Error {}   // its message is written for the user
 
 // Repositories API
 export const repositoriesAPI = {
@@ -123,7 +136,7 @@ export const repositoriesAPI = {
     );
     const megabytes = wanted.reduce((sum, file) => sum + file.size, 0) / 1024 ** 2;
     if (wanted.length > MAX_UPLOAD_FILES || megabytes > MAX_UPLOAD_MB) {
-      throw new UploadTooLarge(
+      throw new UserError(
         `This folder is too large: ${wanted.length.toLocaleString()} files, ${megabytes.toFixed(1)} MB. `
         + `The limit is ${MAX_UPLOAD_FILES.toLocaleString()} files and ${MAX_UPLOAD_MB} MB.`
       );
