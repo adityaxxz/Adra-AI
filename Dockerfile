@@ -31,6 +31,9 @@ COPY backend/main.py .
 # Create necessary directories
 RUN mkdir -p generated_projects uploaded_repos temp_repos
 
+# The app's own code is read-only, so no bug can make the running server overwrite it
+RUN chmod -R a-w agent backend evals main.py
+
 # Set environment variables
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app:/app/backend

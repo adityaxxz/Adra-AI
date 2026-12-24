@@ -287,13 +287,17 @@ class ChatRenameRequest(BaseModel):
     origin: Optional[str] = None
 
 
+# The browser names each run, so it can open the run's WebSocket before starting it. Never use the name in a file path.
+SESSION_ID = {"pattern": r"^[A-Za-z0-9_-]+$", "max_length": 100}
+
+
 class GenerationRequest(BaseModel):
     prompt: str
     mode: SessionMode = SessionMode.GENERATION
     project_id: Optional[str] = None
     repository_id: Optional[str] = None
     recursion_limit: int = 100
-    session_id: Optional[str] = None  # Allow frontend to provide session ID
+    session_id: Optional[str] = Field(default=None, **SESSION_ID)
     chat_id: Optional[str] = None     # the chat a question belongs to, so it can refer to what was said before
 
 
@@ -1096,8 +1100,8 @@ async def _run_indexing_task(repository_id: str, session_id: str):
 @app.post("/repositories/{repository_id}/index")
 async def index_repository_endpoint(
     repository_id: str,
-    session_id: str,
     background_tasks: BackgroundTasks,
+    session_id: str = Query(**SESSION_ID),
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -1641,7 +1645,8 @@ async def start_generation(
     # Where a generation run writes. Only generation needs the folder, and the root is
     # set by the worker for its own run - setting it here repointed any run already
     # writing in another thread.
-    project_root = f"./generated_projects/{session_id}"
+    # Named by the server: a run saves every file it finds in there to the user's project.
+    project_root = f"./generated_projects/{uuid.uuid4()}"
     if request.mode == SessionMode.GENERATION:
         os.makedirs(project_root, exist_ok=True)
 
