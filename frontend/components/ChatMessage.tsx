@@ -15,6 +15,7 @@ interface ChatMessageProps {
   /** Rate this reply. Rejects if it could not be saved. Thumbs only show when this and message.runSessionId exist. */
   onRate?: (rating: 'up' | 'down') => Promise<void>;
   onRetry?: () => void;   // shown on a failed run's reply; resends the same request
+  onRunAsEdit?: () => void;   // shown when a change was asked for in Ask mode
 }
 
 function UserAvatar({ name }: { name?: string }) {
@@ -88,7 +89,7 @@ function RatingButtons({ rating, onRate }: { rating?: 'up' | 'down'; onRate: (r:
   );
 }
 
-export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = true, userName, onRate, onRetry }: ChatMessageProps) {
+export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = true, userName, onRate, onRetry, onRunAsEdit }: ChatMessageProps) {
   const isUser = message.role === 'user';
   const hasEditedFiles = message.editedFiles && Object.keys(message.editedFiles).length > 0;
 
@@ -176,6 +177,10 @@ export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = tru
               ))}
             </div>
           </div>
+        )}
+
+        {!isUser && message.suggestEdit && onRunAsEdit && (
+          <button onClick={onRunAsEdit} className="btn-primary text-sm" id="run-as-edit-btn">Run in Edit mode</button>
         )}
 
         {/* Timestamp + rating */}

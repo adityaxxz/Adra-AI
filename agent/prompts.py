@@ -8,7 +8,7 @@ PROMPT_VERSIONS = {
     "architect": 1,
     "coder": 1,
     "integrator": 1,
-    "explainer": 2,
+    "explainer": 3,
 }
 
 # Which prompts each mode's pipeline uses (keys are SessionMode values).
@@ -230,6 +230,9 @@ def explainer_prompt(user_question: str, repository_context: str, history: str =
         {_repo(repository_context)}
 
         INSTRUCTIONS:
+        - If the user is telling you to change the code (add, fix, rename, restyle, remove or refactor something), you can't: do
+          not answer or show code. Reply only with [EDIT_REQUEST] followed by the change as one complete instruction that makes
+          sense on its own. A question about changing it ("how can I...", "what should I improve?") is still a question: answer it
         - Provide a clear, accurate answer based on the code context provided
         - Explain how the feature/implementation works
         - Reference specific files and code snippets when relevant

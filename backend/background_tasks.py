@@ -475,13 +475,15 @@ class BackgroundTaskManager:
             logger.info(f"Question answering completed, answer length={len(answer) if answer else 0}")
 
             # Send the answer via WebSocket
-            await reporter.complete({"answer": answer, "message": answer})
+            suggest_edit = result.get("suggest_edit")   # a change was asked for: what the "Run in Edit mode" button sends
+            await reporter.complete({"answer": answer, "message": answer, "suggest_edit": suggest_edit})
 
             record_agent_run("qa", "success")
             return {
                 "success": True,
                 "result": _serializable_result(result),
                 "answer": answer,
+                "suggest_edit": suggest_edit,
                 "metrics": metrics,
                 "task_id": task_id
             }

@@ -18,6 +18,7 @@ export interface ChatMessage {
   run?: { id: string; mode: 'ask' | 'editor' };   // on a question: the backend session answering it
   runSessionId?: string;       // backend session that produced this reply; what a rating is sent against
   rating?: 'up' | 'down';      // the user's rating of that reply, once saved
+  suggestEdit?: string;        // a change asked for in Ask mode; "Run in Edit mode" sends it as an edit
   retry?: { prompt: string; mode: 'ask' | 'editor' };   // a failed run's request, resent by "Try again"
 }
 

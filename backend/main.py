@@ -1522,7 +1522,8 @@ async def _run_generation_task(
                 await db.commit()
 
             # §2.5 online evals: the user already has their result; grade a steady 1 in 10 runs. Never raises.
-            if run is not None and is_sampled(run.id):
+            # Not a redirect to Edit mode: it isn't an answer to grade.
+            if run is not None and is_sampled(run.id) and not task_result.get("suggest_edit"):
                 await grade_run(db, run.id, "sample")
 
         except Exception as e:

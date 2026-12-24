@@ -250,7 +250,7 @@ function RepositoryPageInner() {
         const answer = latestMessage.result?.answer || latestMessage.result?.message ||
           latestMessage.data?.answer || latestMessage.data?.message || latestMessage.message;
         if (answer && answer !== 'No response' && answer !== 'Question answered') {
-          addAssistantMessage(String(answer), undefined, sessionId ?? undefined);
+          addAssistantMessage(String(answer), undefined, sessionId ?? undefined, undefined, latestMessage.result?.suggest_edit ?? undefined);
         }
       } else if (latestMessage.type === 'error') {
         addFailureMessage(latestMessage.error || 'Something went wrong. Please try again.');
@@ -294,7 +294,9 @@ function RepositoryPageInner() {
       addAssistantMessage(
         answer ? String(answer) : 'The run finished but no answer was returned. Please try again.',
         undefined,
-        answer && sessionId ? sessionId : undefined
+        answer && sessionId ? sessionId : undefined,
+        undefined,
+        result.suggest_edit ?? undefined
       );
     } else {
       const editedFiles: Record<string, string> = result.edited_files || {};
@@ -511,9 +513,10 @@ function RepositoryPageInner() {
     content: string,
     editedFiles?: Record<string, string>,
     runSessionId?: string,
-    originalFiles?: Record<string, string | null>
+    originalFiles?: Record<string, string | null>,
+    suggestEdit?: string
   ) => {
-    putReply(runRef.current, { role: 'assistant', content, editedFiles, runSessionId, originalFiles });
+    putReply(runRef.current, { role: 'assistant', content, editedFiles, runSessionId, originalFiles, suggestEdit });
   };
 
   // A failed run's reply, with what was asked so "Try again" can resend it.
@@ -927,6 +930,8 @@ function RepositoryPageInner() {
                   onRate={rating => handleRate(idx, rating)}
                   onRetry={msg.retry && idx === currentSession.messages.length - 1 && !isProcessing
                     ? () => handleRetry(msg.retry!) : undefined}
+                  onRunAsEdit={msg.suggestEdit && idx === currentSession.messages.length - 1 && !isProcessing
+                    ? () => handleRetry({ prompt: msg.suggestEdit!, mode: 'editor' }) : undefined}
                 />
               ))
             )}

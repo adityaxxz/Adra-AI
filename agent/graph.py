@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 # gets the question before it as well.
 SHORT_QUESTION_WORDS = 12
 
+# How the Explainer says "this is a change, not a question" (see explainer_prompt), whatever markdown it puts around it.
+EDIT_REQUEST = re.compile(r"^[\s`*]*\[EDIT_REQUEST\][\s`*:]*")
+
 # The coder and integrator return COMPLETE files, so they must see the whole file they
 # rewrite: a cut-off view comes back as a cut-off file, silently dropping everything
 # past the cut. These are far above the 10k-char budget used for read-only context
@@ -392,6 +395,13 @@ def explainer_agent(state: dict) -> dict:
     report_progress("Writing an answer")
     prompt = explainer_prompt(user_question, retrieved_context, state.get("history", ""))
     answer = simple_invoke(prompt, agent="explainer", session_id=state.get("session_id"))
+
+    if EDIT_REQUEST.match(answer or ""):
+        # Edit mode doesn't see the chat, so after earlier messages ("ok do that") pass on the model's full version of it.
+        restated = EDIT_REQUEST.sub("", answer).strip()
+        request = restated if state.get("history") and restated else user_question
+        return _carry(state, suggest_edit=request,
+                      answer=f"Ask mode can't change your files. Run this in Edit mode to make the change:\n\n> {' '.join(request.split())}")
 
     return _carry(state, answer=answer)
 
