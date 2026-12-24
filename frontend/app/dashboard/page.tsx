@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { projectsAPI, repositoriesAPI } from '../../api-client';
+import { toast } from '../../lib/toast';
 import { userErrorMessage } from '../../lib/apiError';
 import { Sidebar } from '../../components/Sidebar';
 import { LoadingScreen } from '../../components/LoadingScreen';
@@ -99,7 +100,7 @@ export default function Dashboard() {
       router.push(`/projects/${created.id}?start=1`);
     } catch (e) {
       console.error(e);
-      alert(userErrorMessage(e, 'Could not create the project. Please try again.'));
+      toast(userErrorMessage(e, 'Could not create the project. Please try again.'));
     } finally {
       setCreatingProject(false);
     }
@@ -123,7 +124,7 @@ export default function Dashboard() {
       router.push(`/repositories/${created.id}`);
     } catch (e) {
       console.error(e);
-      alert(userErrorMessage(e, 'Could not add the repository. Please try again.'));
+      toast(userErrorMessage(e, 'Could not add the repository. Please try again.'));
     } finally {
       setCreatingRepo(false);
     }
@@ -146,7 +147,7 @@ export default function Dashboard() {
           loadData();
           router.push(`/repositories/${uploadResult.repository_id}`);
         } catch (error) {
-          alert(userErrorMessage(error, 'Failed to upload folder. Please try again.'));
+          toast(userErrorMessage(error, 'Failed to upload folder. Please try again.'));
         }
       }
     };

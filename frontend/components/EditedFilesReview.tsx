@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import { languageOf } from '../lib/fileLanguage';
 import { useTheme } from '../lib/theme';
 
 // Monaco is large; load it only when a diff is first opened, and never on the server.
@@ -27,16 +28,6 @@ interface Props {
   review?: Record<string, Status>;
   /** Resolves with the paths the server refused to touch (changed since this run). Rejects on failure. */
   onResolve: (decision: ResolveDecision) => Promise<string[]>;
-}
-
-const LANGUAGES: Record<string, string> = {
-  py: 'python', ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript',
-  json: 'json', md: 'markdown', html: 'html', css: 'css', yml: 'yaml', yaml: 'yaml',
-  java: 'java', go: 'go', rs: 'rust', sh: 'shell', sql: 'sql', c: 'c', cpp: 'cpp', toml: 'ini',
-};
-
-function languageOf(path: string): string {
-  return LANGUAGES[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'plaintext';
 }
 
 /** Added/removed line counts via LCS, or null when the file is too big to be worth diffing here. */
@@ -132,7 +123,7 @@ export function EditedFilesReview({ editedFiles, originalFiles, review, onResolv
   return (
     <div
       className="rounded-xl overflow-hidden text-xs"
-      style={{ background: 'var(--accent-light)', border: '1px solid var(--border-hover)', maxWidth: '100%', minWidth: 'min(640px, 80vw)' }}
+      style={{ background: 'var(--accent-light)', border: '1px solid var(--border-hover)', width: '100%' }}
     >
       <div
         className="flex items-center gap-2 px-4 py-2.5"
@@ -145,7 +136,6 @@ export function EditedFilesReview({ editedFiles, originalFiles, review, onResolv
           {pending.length > 0 ? `${pending.length} to review` : 'all reviewed'}
         </span>
         <div className="ml-auto flex items-center gap-1.5">
-          <span className="px-2 py-1" style={{ color: 'var(--text-muted)' }}>Inline</span>
           {pending.length > 1 && (
             <>
               <ActionButton label="Reject all" color="var(--danger)" disabled={busy}

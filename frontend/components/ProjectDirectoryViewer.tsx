@@ -1,152 +1,90 @@
 'use client';
 
-import { useState } from 'react';
-
-interface FileNode {
-  name: string;
-  path: string;
-  type: 'file' | 'directory';
-  children?: Record<string, FileNode>;
-}
+import { useMemo, useState } from 'react';
 
 interface ProjectDirectoryViewerProps {
   files: Record<string, string | null>;
   onFileClick?: (filePath: string, content: string | null) => void;
-  className?: string;
+  /** The open file, highlighted in the tree. */
+  selected?: string | null;
+  /** Show only files whose path contains this. */
+  filter?: string;
 }
 
-export const ProjectDirectoryViewer: React.FC<ProjectDirectoryViewerProps> = ({
-  files,
-  onFileClick,
-  className = ''
-}) => {
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set(['/']));
+interface Folder { folders: Map<string, Folder>; files: string[]; }
 
-  // Convert flat file structure to tree
-  const buildFileTree = (): FileNode[] => {
-    const tree: Record<string, FileNode> = {};
-    const rootPath = '/';
+function buildTree(paths: string[]): Folder {
+  const root: Folder = { folders: new Map(), files: [] };
+  for (const path of paths) {
+    const parts = path.split('/').filter(Boolean);
+    let folder = root;
+    for (const part of parts.slice(0, -1)) {
+      if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
+      folder = folder.folders.get(part)!;
+    }
+    folder.files.push(path);
+  }
+  return root;
+}
 
-    Object.keys(files).forEach(filePath => {
-      const parts = filePath.split('/').filter(part => part);
-      let currentLevel: Record<string, FileNode> = tree;
-      let currentPath = '';
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
-      parts.forEach((part, index) => {
-        currentPath = currentPath ? `${currentPath}/${part}` : part;
-        const isFile = index === parts.length - 1;
-        const node: FileNode = {
-          name: part,
-          path: currentPath,
-          type: isFile ? 'file' : 'directory',
-          children: isFile ? undefined : {}
-        };
-
-        if (!currentLevel[part]) {
-          currentLevel[part] = node;
-        }
-
-        if (!isFile && currentLevel[part].children) {
-          currentLevel = currentLevel[part].children as Record<string, FileNode>;
-        }
-      });
-    });
-
-    return Object.values(tree);
-  };
-
-  const toggleDirectory = (path: string) => {
-    setExpandedDirs(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(path)) {
-        newSet.delete(path);
-      } else {
-        newSet.add(path);
-      }
-      return newSet;
-    });
-  };
-
-  const renderFileTree = (nodes: FileNode[], depth = 0): JSX.Element[] => {
-    return nodes.map((node) => {
-      const isExpanded = expandedDirs.has(node.path);
-      const paddingLeft = depth * 16;
-
-      if (node.type === 'directory') {
-        return (
-          <div key={node.path}>
-            <div
-              className="flex items-center py-1 px-2 hover:bg-subtle cursor-pointer rounded"
-              style={{ paddingLeft: `${paddingLeft + 8}px` }}
-              onClick={() => toggleDirectory(node.path)}
-            >
-              <svg
-                className={`w-4 h-4 mr-2 text-fg-muted transition-transform ${
-                  isExpanded ? 'rotate-90' : ''
-                }`}
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9 5l7 7-7 7"
-                />
-              </svg>
-              <svg className="w-4 h-4 mr-2 text-yellow-500" fill="currentColor" viewBox="0 0 20 20">
-                <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
-              </svg>
-              <span className="text-sm text-fg-secondary">{node.name}</span>
-            </div>
-            {isExpanded && node.children && (
-              <div>{renderFileTree(Object.values(node.children), depth + 1)}</div>
-            )}
-          </div>
-        );
-      } else {
-        return (
-          <div
-            key={node.path}
-            className="flex items-center py-1 px-2 hover:bg-subtle cursor-pointer rounded"
-            style={{ paddingLeft: `${paddingLeft + 32}px` }}
-            onClick={() => onFileClick?.(node.path, files[node.path])}
-          >
-            <svg className="w-4 h-4 mr-2 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-              />
-            </svg>
-            <span className="text-sm text-fg-muted">{node.name}</span>
-          </div>
-        );
-      }
-    });
-  };
-
-  const fileTree = buildFileTree();
-
-  return (
-    <div className={`project-directory-viewer ${className}`}>
-      {fileTree.length === 0 ? (
-        <div className="text-center py-8 text-fg-muted">
-          <svg className="w-12 h-12 mx-auto mb-4 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"
-            />
-          </svg>
-          <p className="text-sm">No files in this project</p>
-        </div>
-      ) : (
-        renderFileTree(fileTree)
-      )}
-    </div>
+/** A repository's or project's files as a tree: folders first, each level sorted by name. */
+export function ProjectDirectoryViewer({ files, onFileClick, selected, filter = '' }: ProjectDirectoryViewerProps) {
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const query = filter.trim().toLowerCase();
+  const tree = useMemo(
+    () => buildTree(Object.keys(files).filter(path => path.toLowerCase().includes(query))),
+    [files, query],
   );
-};
+
+  const row = 'w-full flex items-center gap-2 py-1 pr-2 rounded-md text-left text-[13px] transition-colors hover:bg-subtle hover:text-fg';
+
+  const render = (folder: Folder, prefix: string, depth: number): JSX.Element[] => [
+    ...Array.from(folder.folders.keys()).sort(byName).map(name => {
+      const path = prefix + name;
+      // While searching everything is open. Otherwise the folders around the open file are, unless closed by hand.
+      const open = !!query || (toggled[path] ?? !!selected?.startsWith(`${path}/`));
+      return (
+        <li key={path}>
+          <button
+            type="button"
+            className={`${row} text-fg-secondary`}
+            style={{ paddingLeft: depth * 14 + 6 }}
+            aria-expanded={open}
+            onClick={() => setToggled(t => ({ ...t, [path]: !open }))}
+          >
+            <svg className={`w-3 h-3 shrink-0 text-fg-muted transition-transform ${open ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" />
+            </svg>
+            <span className="truncate font-medium">{name}</span>
+          </button>
+          {open && <ul>{render(folder.folders.get(name)!, `${path}/`, depth + 1)}</ul>}
+        </li>
+      );
+    }),
+    ...folder.files.sort(byName).map(path => (
+      <li key={path}>
+        <button
+          type="button"
+          className={`${row} ${path === selected ? 'bg-accent-soft text-accent' : 'text-fg-secondary'}`}
+          style={{ paddingLeft: depth * 14 + 26 }}
+          aria-current={path === selected || undefined}
+          title={path}
+          onClick={() => onFileClick?.(path, files[path])}
+        >
+          <span className="truncate">{path.split('/').pop()}</span>
+        </button>
+      </li>
+    )),
+  ];
+
+  if (!tree.files.length && !tree.folders.size) {
+    return (
+      <p className="px-2 py-6 text-center text-sm text-fg-muted">
+        {query ? `No file matches “${filter.trim()}”.` : 'No files here yet.'}
+      </p>
+    );
+  }
+  return <ul>{render(tree, '', 0)}</ul>;
+}

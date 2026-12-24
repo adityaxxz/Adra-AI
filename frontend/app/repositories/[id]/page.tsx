@@ -1,14 +1,17 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback, Suspense } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback, Suspense } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { repositoriesAPI, generationAPI, projectsAPI, feedbackAPI, editsAPI } from '../../../api-client';
 import { saveBlob, zipName } from '../../../lib/downloadBlob';
+import { toast } from '../../../lib/toast';
 import { userErrorMessage } from '../../../lib/apiError';
 import HoldButton from '../../../components/HoldButton';
 import { useWebSocket } from '../../../websocket-hook';
-import { ProjectDirectoryViewer } from '../../../components/ProjectDirectoryViewer';
+import { fileFinder } from '../../../lib/markdown';
+import { useEscape } from '../../../lib/useEscape';
+import { FilePanel } from '../../../components/FilePanel';
 import { Sidebar } from '../../../components/Sidebar';
 import { IndexingBanner, type IndexStage } from '../../../components/IndexingBanner';
 import { ChatMessage, TypingIndicator } from '../../../components/ChatMessage';
@@ -43,6 +46,7 @@ interface Repository {
   updated_at: string | null;
   last_indexed_at: string | null;
   files?: Record<string, string | null>;
+  not_saved?: string[];   // files too large for the server to keep across a restart
 }
 interface Project { id: string; name: string; status: string; }
 interface Repo { id: string; name: string; is_indexed: boolean; provider: string; }
@@ -56,6 +60,20 @@ interface ChatRun { id: string; mode: Mode; prompt: string; chat: ChatSession; a
 const RUN_SILENCE_TIMEOUT_MS = 10 * 60 * 1000;
 // A question the server still doesn't know after this long never reached it.
 const RUN_START_TIMEOUT_MS = 60 * 1000;
+
+/** Things to try on this repository, naming its largest source file. */
+function suggestionsFor(files: Record<string, string | null>): Record<Mode, string[]> {
+  const paths = Object.keys(files);
+  const [main] = paths
+    .filter(path => /\.(py|jsx?|tsx?|mjs|java|go|rs|rb|php|cs|cpp|c|kt|swift|vue|svelte)$/.test(path) && !/test|spec|config/i.test(path))
+    .sort((a, b) => (files[b]?.length ?? 0) - (files[a]?.length ?? 0));
+  const hasReadme = paths.some(path => /^readme/i.test(path));
+  return {
+    ask: ['What does this project do?', main && `Explain ${main}`, 'How do I run it?', 'What should I improve first?'].filter(Boolean) as string[],
+    editor: [main && `Add error handling to ${main}`, main && `Add comments to ${main}`, hasReadme ? 'Update the README' : 'Add a README']
+      .filter(Boolean) as string[],
+  };
+}
 
 // ----- Icons -----
 function SendIcon({ spinning }: { spinning?: boolean }) {
@@ -92,6 +110,8 @@ function RepositoryPageInner() {
   const [indexError, setIndexError] = useState<string | null>(null);
   const [indexDone, setIndexDone] = useState<string | null>(null);
   const autoIndexStarted = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [user, setUser] = useState<any>(null);
 
@@ -114,14 +134,18 @@ function RepositoryPageInner() {
   // Read from the chat, not remembered by this page: after a reload, or in another browser, the question is still waiting.
   const pending = pendingQuestion(currentSession);
   const isProcessing = !!pending;
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [selectedFileContent, setSelectedFileContent] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [showDirectory, setShowDirectory] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
+  const [openFile, setOpenFile] = useState<string | null>(null);   // in the file panel; null shows the list
   const [downloading, setDownloading] = useState(false);
   // Status line under the chat while a run works ("Planning the changes"); null shows "Thinking".
   const [progressText, setProgressText] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  useEscape(deleteConfirmOpen, () => setDeleteConfirmOpen(false));
+
+  const fileKey = Object.keys(repository?.files ?? {}).join('\n');
+  const fileOf = useMemo(() => fileFinder(fileKey ? fileKey.split('\n') : []), [fileKey]);
+  const suggestions = useMemo(() => suggestionsFor(repository?.files ?? {}), [repository?.files]);
+  const showFile = useCallback((path: string) => { setOpenFile(path); setShowFiles(true); }, []);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -178,7 +202,7 @@ function RepositoryPageInner() {
   // Follow changes made to the open chat elsewhere: another tab, or another browser signed in to this account.
   useEffect(() => onChatsChanged(async change => {
     const open = currentSessionRef.current;
-    if (change.own && !change.deleted) return;
+    if (change.own && !change.deleted && !change.renamed) return;
     if (change.repositoryId && change.repositoryId !== repositoryId) return;
     if (change.chatId && change.chatId !== open.id) return;
     if (!open.messages.length) return;       // a new chat isn't saved until its first message
@@ -186,7 +210,11 @@ function RepositoryPageInner() {
       const chat = change.deleted ? null : await getChat(repositoryId, open.id);
       if (wantedChatRef.current !== open.id) return;
       if (!chat) { handleNewChat(); return; }   // deleted
-      setCurrentSession(prev => (prev.id === chat.id ? withMessages(prev, chat.messages) : prev));
+      setCurrentSession(prev => {
+        if (prev.id !== chat.id) return prev;
+        const merged = withMessages(prev, chat.messages);
+        return merged.title === chat.title ? merged : { ...merged, title: chat.title };   // renamed
+      });
       if (withMessages(open, chat.messages) !== open && chat.messages.some(m => m.editedFiles)) loadRepository();
     } catch {
       // Unreachable for now; the next change or a reconnect tries again
@@ -559,11 +587,28 @@ function RepositoryPageInner() {
       if (chat && wantedChatRef.current === sid) showChat(chat);
     } catch (e) {
       console.error(e);
-      alert('Could not open that chat. Please try again.');
+      toast('Could not open that chat. Please try again.');
     }
   };
 
   // ---- Actions ----
+  /** True once there is nothing left to wait for: this page's run started, the repository is indexed, or the page is gone. */
+  const startOrFollowIndexing = async (runId: string): Promise<boolean> => {
+    if (!mountedRef.current) return true;
+    try {
+      await repositoriesAPI.indexRepository(repositoryId, runId);
+      return true;
+    } catch (e: any) {
+      if (e?.response?.status !== 409) throw e;
+    }
+    const data = await repositoriesAPI.getRepository(repositoryId);
+    if (!data?.is_indexed) return false;
+    setRepository(data);
+    setIsIndexing(false);
+    setIndexDone(`${data.files_count ?? 0} files, ${data.chunks_count ?? 0} chunks`);
+    return true;
+  };
+
   const handleStartIndexing = async () => {
     if (!repository) return;
     setIsIndexing(true);
@@ -578,7 +623,9 @@ function RepositoryPageInner() {
     clearError();
     await new Promise(r => setTimeout(r, 500));
     try {
-      await repositoriesAPI.indexRepository(repositoryId, newSessionId);
+      // 409: already being indexed, by this page before a reload or in another tab. Wait for that run; if it stops
+      // before finishing, the next try here takes over from where it got to.
+      while (!await startOrFollowIndexing(newSessionId)) await new Promise(r => setTimeout(r, 4000));
     } catch (e: any) {
       setIsIndexing(false);
       setSessionId(null);
@@ -596,9 +643,14 @@ function RepositoryPageInner() {
     try {
       const blob = await repositoriesAPI.downloadRepository(repositoryId);
       saveBlob(blob, zipName(repository.name));
+      const large = repository.not_saved ?? [];
+      if (large.length) {
+        toast(`${large.length === 1 ? 'This file is' : `${large.length} files are`} too large to store and may be missing from the ZIP: `
+          + large.slice(0, 3).join(', ') + (large.length > 3 ? ', …' : ''));
+      }
     } catch (error: any) {
       console.error(error);
-      alert(error?.response?.status === 413 ? 'This repository is too large to download as a ZIP.' : 'Failed to download repository.');
+      toast(error?.response?.status === 413 ? 'This repository is too large to download as a ZIP.' : 'Failed to download repository.');
     } finally {
       setDownloading(false);
     }
@@ -611,7 +663,7 @@ function RepositoryPageInner() {
       router.push('/dashboard');
     } catch (error) {
       console.error(error);
-      alert('Failed to delete repository.');
+      toast('Failed to delete repository.');
       setDeleteConfirmOpen(false);
     }
   };
@@ -678,10 +730,16 @@ function RepositoryPageInner() {
   // ---- Render ----
   if (loading || !chatLoaded) {
     return (
-      <div className="loading-screen">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 rounded-full border-2 border-t-indigo-500 border-indigo-500/20 animate-spin" />
-          <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Loading repository…</p>
+      <div className="flex h-screen overflow-hidden bg-canvas" aria-busy="true" aria-label="Loading repository">
+        <Sidebar projects={sidebarProjects} repositories={sidebarRepos} />
+        <div className="flex-1 flex flex-col" style={{ marginLeft: '260px' }}>
+          <div className="h-[61px] shrink-0 border-b border-line" />
+          <div className="chat-column flex-1 px-6 py-8 space-y-8">
+            <div className="skeleton h-10 w-2/5 ml-auto" />
+            <div className="space-y-3">
+              <div className="skeleton h-4 w-4/5" /><div className="skeleton h-4 w-3/5" /><div className="skeleton h-28 w-full" />
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -751,9 +809,10 @@ function RepositoryPageInner() {
             {/* File tree toggle */}
             {isReady && (
               <button
-                onClick={() => setShowDirectory(d => !d)}
+                onClick={() => setShowFiles(open => !open)}
+                aria-expanded={showFiles}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all duration-200 ${
-                  showDirectory
+                  showFiles
                     ? 'bg-indigo-600 border-indigo-500 text-white hover:bg-indigo-700'
                     : 'bg-accent-soft border-[var(--border-hover)] hover:border-accent text-accent'
                 }`}
@@ -812,51 +871,15 @@ function RepositoryPageInner() {
           />
         )}
 
-        {/* ---- File tree drawer (collapsible) ---- */}
-        {/* Always render when toggled, even if `files` is empty - ProjectDirectoryViewer
-            has its own "No files in this project" empty state; silently omitting this
-            drawer for an empty/undefined files map is what made the Files button look
-            broken (it toggled state but nothing ever appeared). */}
-        {showDirectory && isReady && (
-          <div
-            className="shrink-0 border-b"
-            style={{ borderColor: 'var(--border)', maxHeight: 240, overflowY: 'auto', background: 'var(--bg-surface)' }}
-          >
-            <div className="px-6 py-3 flex items-center justify-between sticky top-0 z-10"
-              style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border)' }}>
-              <h3 className="text-xs font-semibold text-fg flex items-center gap-2">
-                <svg className="w-3.5 h-3.5" style={{ color: 'var(--text-accent)' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-                </svg>
-                Project Files
-                <span className="badge badge-zinc">{Object.keys(repository.files || {}).length}</span>
-              </h3>
-              <button onClick={() => setShowDirectory(false)} className="btn-ghost p-1 rounded" style={{ color: 'var(--text-muted)' }}>
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="px-4 py-3">
-              <ProjectDirectoryViewer
-                files={repository.files || {}}
-                onFileClick={(filePath, content) => {
-                  setSelectedFile(filePath);
-                  setSelectedFileContent(content);
-                }}
-              />
-            </div>
-          </div>
-        )}
-
+        <div className="relative flex-1 flex min-h-0">
         {/* ---- Chat area ---- */}
-        <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {/* Messages scroll area */}
-          <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6" id="chat-messages">
+          <div className="flex-1 overflow-y-auto px-6 py-6" id="chat-messages">
+          <div className="chat-column min-h-full flex flex-col gap-7">
             {currentSession.messages.length === 0 ? (
               /* Empty state */
-              <div className="flex flex-col items-center justify-center h-full text-center pb-20 animate-fade-in">
+              <div className="flex-1 flex flex-col items-center justify-center text-center animate-fade-in">
                 <div
                   className="w-16 h-16 rounded-2xl flex items-center justify-center mb-5"
                   style={{ background: 'var(--accent-light)', border: '1px solid var(--accent-light)' }}
@@ -880,34 +903,16 @@ function RepositoryPageInner() {
                 {/* Suggestion chips */}
                 {isReady && (
                   <div className="flex flex-wrap justify-center gap-2 mt-6">
-                    {(mode === 'ask' ? [
-                      'What does this project do?',
-                      'Explain the main entry point',
-                      'What technologies are used?',
-                      'Show me the folder structure',
-                    ] : [
-                      'Add input validation',
-                      'Fix any TypeScript errors',
-                      'Add error handling',
-                      'Add comments to the code',
-                    ]).map((suggestion) => (
+                    {suggestions[mode].map(suggestion => (
                       <button
                         key={suggestion}
-                        onClick={() => setInput(suggestion)}
-                        className="px-3 py-1.5 rounded-lg text-xs transition-all"
-                        style={{
-                          background: 'var(--bg-elevated)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--text-secondary)',
+                        // A question is sent straight away. An edit changes files, so it only fills the box.
+                        onClick={() => {
+                          if (mode === 'ask') { submitPrompt(suggestion, mode); return; }
+                          setInput(suggestion);
+                          textareaRef.current?.focus();
                         }}
-                        onMouseEnter={e => {
-                          (e.target as HTMLButtonElement).style.borderColor = 'var(--border-hover)';
-                          (e.target as HTMLButtonElement).style.color = 'var(--text-primary)';
-                        }}
-                        onMouseLeave={e => {
-                          (e.target as HTMLButtonElement).style.borderColor = 'var(--border)';
-                          (e.target as HTMLButtonElement).style.color = 'var(--text-secondary)';
-                        }}
+                        className="px-3 py-1.5 rounded-lg text-[13px] border border-line bg-surface text-fg-secondary hover:text-fg hover:border-[var(--border-hover)] transition-colors"
                       >
                         {suggestion}
                       </button>
@@ -920,10 +925,8 @@ function RepositoryPageInner() {
                 <ChatMessage
                   key={`${currentSession.id}-${idx}`}
                   message={msg}
-                  onOpenFile={(filePath, content) => {
-                    setSelectedFile(filePath);
-                    setSelectedFileContent(content);
-                  }}
+                  fileOf={fileOf}
+                  onOpenFile={showFile}
                   onResolveEdits={decision => handleResolveEdits(idx, decision)}
                   animate={idx === currentSession.messages.length - 1}
                   userName={user?.name}
@@ -939,13 +942,13 @@ function RepositoryPageInner() {
             {isProcessing && <TypingIndicator label={progressText ?? 'Thinking'} />}
             <div ref={chatEndRef} />
           </div>
+          </div>
 
           {/* ---- Input bar ---- */}
           <div
-            className="shrink-0 px-4 py-4 border-t"
-            style={{ borderColor: 'var(--border)', background: 'var(--bg-base)' }}
+            className="shrink-0 px-6 pb-5 pt-2"
           >
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={handleSubmit} className="chat-column">
               <div
                 className="flex items-center gap-3 rounded-2xl px-4 py-3 transition-all"
                 style={{
@@ -1017,68 +1020,17 @@ function RepositoryPageInner() {
             </form>
           </div>
         </div>
-      </div>
 
-      {/* ---- File viewer overlay ---- */}
-      {selectedFile && (
-        <div className="modal-overlay" onClick={() => { setSelectedFile(null); setSelectedFileContent(null); setCopied(false); }}>
-          <div
-            className="w-full max-w-3xl rounded-2xl overflow-hidden animate-scale-in"
-            style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div
-              className="flex items-center justify-between px-5 py-4 border-b shrink-0"
-              style={{ borderColor: 'var(--border)' }}
-            >
-              <span className="text-sm font-mono font-semibold truncate" style={{ color: 'var(--accent)' }}>{selectedFile}</span>
-              <div className="flex items-center gap-2 shrink-0 ml-3">
-                <button
-                  onClick={async () => {
-                    if (selectedFileContent) {
-                      await navigator.clipboard.writeText(selectedFileContent);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2000);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all duration-200 bg-accent-soft border-[var(--border-hover)] hover:border-accent text-accent"
-                >
-                  {copied ? (
-                    <>
-                      <svg className="w-3.5 h-3.5 animate-scale-in" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
-                      Copied!
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                      </svg>
-                      Copy
-                    </>
-                  )}
-                </button>
-                <button
-                  onClick={() => { setSelectedFile(null); setSelectedFileContent(null); setCopied(false); }}
-                  className="btn-ghost p-2 rounded-lg"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-            <div className="flex-1 overflow-auto p-5">
-              <pre className="text-xs leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-primary)', fontFamily: 'monospace' }}>
-                {selectedFileContent || '(Binary file)'}
-              </pre>
-            </div>
-          </div>
+        {showFiles && isReady && (
+          <FilePanel
+            files={repository.files || {}}
+            openFile={openFile}
+            onOpenFile={setOpenFile}
+            onClose={() => { setShowFiles(false); setOpenFile(null); }}
+          />
+        )}
         </div>
-      )}
+      </div>
 
       {/* ---- GitHub-like Delete Confirmation Modal ---- */}
       {deleteConfirmOpen && (

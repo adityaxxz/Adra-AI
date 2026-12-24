@@ -3,7 +3,8 @@
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { listChats, deleteChat, onChatsChanged, type ChatSummary } from '../lib/chatStorage';
+import { toast } from '../lib/toast';
+import { listChats, deleteChat, renameChat, onChatsChanged, type ChatSummary } from '../lib/chatStorage';
 
 interface Project {
   id: string;
@@ -104,6 +105,15 @@ function TrashIcon() {
   );
 }
 
+function PencilIcon() {
+  return (
+    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+        d="M15.232 5.232l3.536 3.536M9 13l6.586-6.586a2 2 0 112.828 2.828L11.828 15.828 8 16.5l1-3.5zM19 20H5" />
+    </svg>
+  );
+}
+
 function LogoutIcon() {
   return (
     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -134,6 +144,8 @@ function saveSidebarState(update: (s: SidebarState) => SidebarState) {
   }
 }
 
+const SHORT_LIST = 6;   // chats shown per repository before "Show all"
+
 interface RepoChatSectionProps {
   repo: Repository;
   isActiveRepo: boolean;
@@ -147,6 +159,11 @@ interface RepoChatSectionProps {
 function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession, onNewChat, repoPath, isMostRecent }: RepoChatSectionProps) {
   const [open, setOpen] = useState(isActiveRepo);
   const [sessions, setSessions] = useState<ChatSummary[]>([]);
+  const [search, setSearch] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const matching = sessions.filter(s => s.title.toLowerCase().includes(search.trim().toLowerCase()));
+  const shown = search || showAll ? matching : matching.slice(0, SHORT_LIST);
   const router = useRouter();
 
   // Restore after mount: localStorage doesn't exist during the server render.
@@ -166,7 +183,7 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
   useEffect(() => {
     if (!open) return;
     let current = true;
-    const refresh = () => listChats(repo.id).then(chats => { if (current) setSessions(chats.slice(0, 6)); });
+    const refresh = () => listChats(repo.id).then(chats => { if (current) setSessions(chats); });
     refresh();
     const unsubscribe = onChatsChanged(change => {
       if (!change.repositoryId || change.repositoryId === repo.id) refresh();
@@ -174,10 +191,23 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
     return () => { current = false; unsubscribe(); };
   }, [open, repo.id]);
 
+  const finishRename = async (session: ChatSummary, value: string) => {
+    setRenaming(null);
+    const title = value.trim();
+    if (!title || title === session.title) return;
+    setSessions(prev => prev.map(s => (s.id === session.id ? { ...s, title } : s)));
+    try {
+      await renameChat(repo.id, session.id, title);
+    } catch {
+      setSessions(prev => prev.map(s => (s.id === session.id ? session : s)));
+      toast('Could not rename the chat. Please try again.');
+    }
+  };
+
   const handleDeleteSession = (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation();
     e.preventDefault();
-    deleteChat(repo.id, sessionId).catch(() => alert('Could not delete the chat. Please try again.'));
+    deleteChat(repo.id, sessionId).catch(() => toast('Could not delete the chat. Please try again.'));
   };
 
   return (
@@ -207,34 +237,62 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
             </button>
           )}
 
-          {sessions.length === 0 ? (
+          {sessions.length > SHORT_LIST && (
+            <input
+              type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Find a chat" aria-label="Find a chat"
+              className="input-field !text-xs !py-1.5 !px-2.5 !rounded-md my-1"
+              style={{ marginLeft: '2.5rem', width: 'calc(100% - 3rem)' }}
+            />
+          )}
+          {shown.length === 0 ? (
             <p className="px-10 py-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-              No chats yet
+              {search ? 'No chat matches' : 'No chats yet'}
             </p>
           ) : (
-            sessions.map((session) => {
+            shown.map((session) => {
               const isActive = isActiveRepo && activeSessionId === session.id;
+              if (renaming === session.id) {
+                return (
+                  <input
+                    key={session.id} autoFocus defaultValue={session.title} maxLength={200} aria-label="Chat name"
+                    className="input-field !text-xs !py-1.5 !px-2.5 !rounded-md"
+                    style={{ marginLeft: '2.5rem', width: 'calc(100% - 3rem)' }}
+                    onFocus={e => e.target.select()}
+                    onBlur={e => finishRename(session, e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                      if (e.key === 'Escape') { e.currentTarget.value = session.title; e.currentTarget.blur(); }
+                    }}
+                  />
+                );
+              }
               return (
                 <div key={session.id} className="group relative">
                   <Link
                     href={`/repositories/${repo.id}?session=${session.id}`}
                     onClick={() => onSelectSession?.(session.id)}
-                    className={`sidebar-chat-item group-hover:pr-8 ${isActive ? 'active' : ''}`}
+                    title={session.title}
+                    className={`sidebar-chat-item group-hover:pr-14 group-focus-within:pr-14 ${isActive ? 'active' : ''}`}
                   >
                     <ChatIcon />
                     <span className="flex-1 truncate">{session.title}</span>
                   </Link>
-                  <button
-                    onClick={(e) => handleDeleteSession(e, session.id)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded hover:!text-danger"
-                    style={{ color: 'var(--text-muted)' }}
-                    title="Delete chat"
-                  >
-                    <TrashIcon />
-                  </button>
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity text-fg-muted">
+                    <button onClick={() => setRenaming(session.id)} className="p-0.5 rounded hover:text-fg" title="Rename chat" aria-label="Rename chat">
+                      <PencilIcon />
+                    </button>
+                    <button onClick={(e) => handleDeleteSession(e, session.id)} className="p-0.5 rounded hover:text-danger" title="Delete chat" aria-label="Delete chat">
+                      <TrashIcon />
+                    </button>
+                  </div>
                 </div>
               );
             })
+          )}
+          {!search && sessions.length > SHORT_LIST && (
+            <button onClick={() => setShowAll(all => !all)} className="sidebar-chat-item">
+              {showAll ? 'Show fewer' : `Show all ${sessions.length}`}
+            </button>
           )}
         </div>
       )}

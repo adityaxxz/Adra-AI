@@ -1,13 +1,16 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChatMessage as ChatMessageType } from '../lib/chatStorage';
 import { EditedFilesReview, ResolveDecision } from './EditedFilesReview';
 import { renderMarkdown } from '../lib/markdown';
+import { toast } from '../lib/toast';
 
 interface ChatMessageProps {
   message: ChatMessageType;
-  onOpenFile?: (filePath: string, content: string) => void;
+  /** Finds the repository file a name in the reply refers to; those names open it. */
+  fileOf?: (text: string) => string | null;
+  onOpenFile?: (filePath: string) => void;
   /** Accept/reject this reply's edits. Resolves with the paths left untouched because they changed since. */
   onResolveEdits?: (decision: ResolveDecision) => Promise<string[]>;
   animate?: boolean;
@@ -89,8 +92,9 @@ function RatingButtons({ rating, onRate }: { rating?: 'up' | 'down'; onRate: (r:
   );
 }
 
-export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = true, userName, onRate, onRetry, onRunAsEdit }: ChatMessageProps) {
+export function ChatMessage({ message, fileOf, onOpenFile, onResolveEdits, animate = true, userName, onRate, onRetry, onRunAsEdit }: ChatMessageProps) {
   const isUser = message.role === 'user';
+  const [copied, setCopied] = useState(false);
   const hasEditedFiles = message.editedFiles && Object.keys(message.editedFiles).length > 0;
 
   return (
@@ -99,19 +103,14 @@ export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = tru
     >
       {isUser ? <UserAvatar name={userName} /> : <AIAvatar />}
 
-      <div className={`flex flex-col gap-2 ${isUser ? 'items-end' : 'items-start'} max-w-[94%]`}>
+      <div className={`flex flex-col gap-2 min-w-0 ${isUser ? 'items-end max-w-[80%]' : 'items-start flex-1 pt-0.5'}`}>
         {/* Message bubble */}
         {isUser ? (
           <div className="chat-bubble-user">
             <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
           </div>
         ) : (
-          <div className="chat-bubble-assistant">
-            <div
-              className="prose-chat"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }}
-            />
-          </div>
+          <Reply content={message.content} fileOf={fileOf} onOpenFile={onOpenFile} />
         )}
 
         {/* Edited files: diff review when the run recorded the originals */}
@@ -162,7 +161,7 @@ export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = tru
                     </span>
                     {onOpenFile && (
                       <button
-                        onClick={() => onOpenFile(filePath, content)}
+                        onClick={() => onOpenFile(filePath)}
                         className="shrink-0 hover:text-accent transition-colors ml-2"
                         style={{ color: 'var(--text-muted)' }}
                       >
@@ -184,11 +183,28 @@ export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = tru
         )}
 
         {/* Timestamp + rating */}
-        <div className="flex items-center gap-2 px-1">
+        <div className={`flex items-center gap-2 ${isUser ? 'px-1' : ''}`}>
           {message.timestamp && (
             <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
               {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </span>
+          )}
+          {!isUser && (
+            <button
+              type="button" className="p-1 rounded-md text-fg-muted hover:text-fg transition-colors"
+              title={copied ? 'Copied' : 'Copy reply'} aria-label={copied ? 'Copied' : 'Copy reply'}
+              onClick={async () => {
+                if (!await copyText(message.content)) return;
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+              }}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                {copied
+                  ? <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  : <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>}
+              </svg>
+            </button>
           )}
           {!isUser && message.runSessionId && onRate && <RatingButtons rating={message.rating} onRate={onRate} />}
           {!isUser && message.retry && onRetry && (
@@ -210,12 +226,50 @@ export function ChatMessage({ message, onOpenFile, onResolveEdits, animate = tru
   );
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    toast('Could not copy. Please try again.');
+    return false;
+  }
+}
+
+/** A reply's text. Memoised: re-setting its HTML would undo the "Copied" labels and any text selection. */
+const Reply = memo(function Reply({ content, fileOf, onOpenFile }: Pick<ChatMessageProps, 'fileOf' | 'onOpenFile'> & { content: string }) {
+  const html = useMemo(() => renderMarkdown(content, fileOf), [content, fileOf]);
+
+  // The HTML is plain markup, so its buttons are handled here
+  const activate = async (target: HTMLElement) => {
+    const file = target.closest<HTMLElement>('.file-link')?.dataset.file;
+    if (file) { onOpenFile?.(file); return; }
+    const button = target.closest<HTMLElement>('.chat-copy');
+    const code = button?.closest('.chat-code-block')?.querySelector('pre')?.textContent;
+    if (button && code != null && await copyText(code)) {
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+    }
+  };
+
+  return (
+    <div
+      className="prose-chat"
+      onClick={e => activate(e.target as HTMLElement)}
+      onKeyDown={e => {
+        if (e.key === 'Enter' && (e.target as HTMLElement).classList.contains('file-link')) activate(e.target as HTMLElement);
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+});
+
 /** "Thinking..." until the run reports what it is doing ("Planning the changes", "Writing app.js (1 of 2)"). */
 export function TypingIndicator({ label = 'Thinking' }: { label?: string }) {
   return (
     <div className="flex gap-3 animate-fade-in">
       <AIAvatar />
-      <div className="chat-bubble-assistant flex items-center gap-2 py-3 px-4">
+      <div className="flex items-center gap-2 pt-1 text-sm">
         <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
         <div className="flex items-center gap-1">
           <span className="typing-dot" />

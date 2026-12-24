@@ -156,6 +156,12 @@ export function saveMessages(repoId: string, chat: ChatSession, changed: ChatMes
   });
 }
 
+export async function renameChat(repoId: string, chatId: string, title: string): Promise<void> {
+  await saving;
+  await chatsAPI.rename(repoId, chatId, title, TAB_ID);
+  announce({ repositoryId: repoId, chatId, own: true, renamed: true });
+}
+
 export async function deleteChat(repoId: string, chatId: string): Promise<void> {
   writeLocal(repoId, readLocal(repoId).filter(c => c.id !== chatId));
   await chatsAPI.delete(repoId, chatId, TAB_ID);
@@ -177,7 +183,8 @@ export interface ChatChange {
   repositoryId?: string;   // both missing: anything may have changed (the connection was lost for a while)
   chatId?: string;
   own?: boolean;           // made in this tab
-  deleted?: boolean;       // only known for changes made in this tab
+  deleted?: boolean;       // these two are only known for changes made in this tab
+  renamed?: boolean;
 }
 
 const TAB_ID = randomId();

@@ -447,6 +447,32 @@ h1, h2, h3 {
     box-shadow: var(--shadow-sm);
   }
 
+  /* ---- Repository chat ---- */
+  /* One column for messages and the message box: readable text, and room for diffs */
+  .chat-column { @apply w-full mx-auto; max-width: 54rem; }
+
+  .file-panel {
+    @apply relative shrink-0 flex flex-col h-full;
+    background: var(--bg-surface);
+    border-left: 1px solid var(--border);
+  }
+  .file-panel-handle {
+    @apply absolute inset-y-0 z-10 cursor-col-resize transition-colors;
+    left: -3px;
+    width: 6px;
+    touch-action: none;
+  }
+  .file-panel-handle:hover, .file-panel-handle:focus-visible { background: var(--accent); outline: none; }
+  /* Not enough room for both: the panel lies over the chat */
+  @media (max-width: 1180px) {
+    .file-panel { position: absolute; right: 0; top: 0; z-index: 20; max-width: 100%; box-shadow: var(--shadow-md); }
+  }
+
+  .skeleton { @apply rounded-lg animate-pulse; background: var(--bg-hover); }
+
+  .chat-copy { color: var(--code-muted); border-radius: 4px; padding: 0 0.25rem; }
+  .chat-copy:hover { color: var(--code-fg); }
+
   /* ---- Code blocks in chat ---- */
   .chat-code-block {
     @apply text-xs rounded-xl overflow-hidden my-2;
@@ -639,6 +665,11 @@ h1, h2, h3 {
   font-size: 1em;
   font-family: var(--font-mono), 'Fira Code', 'Cascadia Code', monospace;
 }
+.prose-chat code.file-link { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-active); }
+.prose-chat code.file-link:hover { text-decoration-color: currentColor; }
+.prose-chat code.file-link:focus-visible, .chat-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Text stays within about 75 characters a line; code and tables use the full column */
+.prose-chat > :not(.chat-code-block):not(.chat-table) { max-width: 44rem; }
 .prose-chat pre {
   background: var(--code-bg);
   border: 1px solid var(--code-border);

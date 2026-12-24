@@ -5,6 +5,7 @@ import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { projectsAPI, generationAPI, repositoriesAPI } from '../../../api-client';
 import { saveBlob, zipName } from '../../../lib/downloadBlob';
+import { toast } from '../../../lib/toast';
 import { userErrorMessage } from '../../../lib/apiError';
 import HoldButton from '../../../components/HoldButton';
 import { useWebSocket } from '../../../websocket-hook';
@@ -196,7 +197,7 @@ export default function ProjectPage() {
       router.push(`/repositories/${repository_id}`);
     } catch (error: any) {
       console.error(error);
-      alert(userErrorMessage(error, 'Failed to open the project as a repository.'));
+      toast(userErrorMessage(error, 'Failed to open the project as a repository.'));
       setOpeningAsRepo(false);
     }
   };
@@ -208,7 +209,7 @@ export default function ProjectPage() {
       saveBlob(await projectsAPI.downloadProject(project.id), zipName(project.name, '-project'));
     } catch (error) {
       console.error(error);
-      alert('Failed to download project.');
+      toast('Failed to download project.');
     } finally {
       setDownloading(false);
     }
@@ -223,7 +224,7 @@ export default function ProjectPage() {
       router.push('/dashboard');
     } catch (error: any) {
       console.error('Failed to delete project:', error);
-      alert(userErrorMessage(error, 'Failed to delete project. Please try again.'));
+      toast(userErrorMessage(error, 'Failed to delete project. Please try again.'));
       setDeleteConfirmOpen(false);
     }
   };
@@ -233,10 +234,10 @@ export default function ProjectPage() {
 
     try {
       await navigator.clipboard.writeText(selectedFileContent);
-      alert('File content copied to clipboard!');
+      toast('File copied', 'success');
     } catch (error) {
       console.error('Failed to copy to clipboard:', error);
-      alert('Failed to copy to clipboard. Please try again.');
+      toast('Failed to copy to clipboard. Please try again.');
     }
   };
 

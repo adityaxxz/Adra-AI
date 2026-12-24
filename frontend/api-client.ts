@@ -215,6 +215,8 @@ export const chatsAPI = {
   get: async (repositoryId: string, chatId: string) => (await api.get(`/repositories/${repositoryId}/chats/${chatId}`)).data,
   save: async (repositoryId: string, chatId: string, data: { title: string; messages: object[]; origin: string }) =>
     (await api.put(`/repositories/${repositoryId}/chats/${chatId}`, data)).data,
+  rename: async (repositoryId: string, chatId: string, title: string, origin: string) =>
+    (await api.patch(`/repositories/${repositoryId}/chats/${chatId}`, { title, origin })).data,
   delete: async (repositoryId: string, chatId: string, origin: string) =>
     (await api.delete(`/repositories/${repositoryId}/chats/${chatId}`, { params: { origin } })).data,
 };

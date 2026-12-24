@@ -23,7 +23,7 @@ function inline(text: string): string {
 function codeBlock(lang: string, codeLines: string[]): string {
   return (
     `<div class="chat-code-block">` +
-      `<div class="chat-code-header"><span>${escapeHtml(lang) || 'code'}</span></div>` +
+      `<div class="chat-code-header"><span>${escapeHtml(lang) || 'code'}</span><button type="button" class="chat-copy">Copy</button></div>` +
       `<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>` +
     `</div>`
   );
@@ -185,6 +185,26 @@ function blocks(lines: string[]): string {
   return out.join('');
 }
 
-export function renderMarkdown(content: string): string {
-  return blocks(content.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'));
+/** `fileOf` finds the repository file a code span names; those become links (class file-link) that open it. */
+export function renderMarkdown(content: string, fileOf?: (text: string) => string | null): string {
+  const html = blocks(content.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'));
+  if (!fileOf) return html;
+  return html.replace(/(<pre>)?<code>([^<]*)<\/code>/g, (whole, block, text) => {
+    const path = block ? null : fileOf(text);
+    return path ? `<code class="file-link" role="button" tabindex="0" data-file="${escapeHtml(path)}" title="Open ${escapeHtml(path)}">${text}</code>` : whole;
+  });
+}
+
+/** Matches "app.js", "./src/app.js" or "src/app.js:42" to a path in `paths`; a bare name only if one file has it. */
+export function fileFinder(paths: string[]): (text: string) => string | null {
+  const byPath = new Set(paths);
+  const byName = new Map<string, string | null>();
+  for (const path of paths) {
+    const name = path.split('/').pop()!;
+    byName.set(name, byName.has(name) ? null : path);
+  }
+  return text => {
+    const wanted = text.trim().replace(/^\.?\//, '').replace(/:\d+(-\d+)?$/, '');
+    return byPath.has(wanted) ? wanted : byName.get(wanted) ?? null;
+  };
 }
