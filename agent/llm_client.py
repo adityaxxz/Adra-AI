@@ -3,6 +3,7 @@ import time
 import logging
 import threading
 from typing import Optional, Type, TypeVar
+from groq import DefaultHttpxClient
 from langchain_groq import ChatGroq
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
@@ -12,6 +13,7 @@ load_dotenv()
 
 from agent.observability import record_call, record_retry, get_current_run, get_langfuse_handler
 from agent.rate_limit import call_with_rate_limit_backoff
+from agent.usage import read_groq_headers
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +87,9 @@ if LLM_PROVIDER == "nvidia":
     )
 elif LLM_PROVIDER == "groq":
     MODEL_NAME = "openai/gpt-oss-120b"
-    llm = ChatGroq(model=MODEL_NAME, temperature=0)
+    # The hook keeps the request quota Groq reports on every reply, for the admin page.
+    llm = ChatGroq(model=MODEL_NAME, temperature=0,
+                   http_client=DefaultHttpxClient(event_hooks={"response": [read_groq_headers]}))
 elif LLM_PROVIDER == "gemini":
     MODEL_NAME = "gemini-2.5-flash"
     llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0, max_retries=0)

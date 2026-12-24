@@ -52,7 +52,7 @@ export default function AdminEvalsPage() {
     <div className="min-h-screen" style={{ background: 'var(--bg-base)', color: 'var(--text-primary)' }}>
       <header className="flex items-center justify-between px-6 py-4 border-b" style={{ borderColor: 'var(--border)' }}>
         <div className="flex items-center gap-3">
-          <Link href="/dashboard" className="text-sm" style={{ color: 'var(--text-secondary)' }}>&larr; Dashboard</Link>
+          <Link href="/admin" className="text-sm" style={{ color: 'var(--text-secondary)' }}>&larr; Admin</Link>
           <h1 className="text-lg font-semibold">Online evaluations</h1>
         </div>
         <ThemeToggle />

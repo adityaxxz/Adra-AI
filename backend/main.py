@@ -43,6 +43,7 @@ from backend.feedback_store import save_feedback
 from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_session, is_sampled
 from backend.guardrails import check_prompt, enforce_rate_limit
 from backend.edit_review import apply_review
+from backend.usage_store import quota_status, save_usage
 from backend.chat_store import delete_chat, get_chat, list_chats, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import is_own_file
@@ -163,6 +164,8 @@ async def lifespan(app: FastAPI):
     await fail_orphaned_runs()
     yield
     # Shutdown
+    async with async_session() as db:
+        await save_usage(db)
     await engine.dispose()
 
 
@@ -1070,6 +1073,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
             await reporter.error(_indexing_message(e))
         finally:
             manager.release_session(session_id)
+            await save_usage(db)
 
 
 @app.post("/repositories/{repository_id}/index")
@@ -1492,6 +1496,7 @@ async def _run_generation_task(
                 await db.commit()
         finally:
             manager.release_session(session_id)
+            await save_usage(db)
 
 
 @app.post("/generate")
@@ -1765,6 +1770,12 @@ async def require_admin(current_user: dict = Depends(get_current_user), db: Asyn
     if user is None or user.role != UserRole.ADMIN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admins only")
     return current_user
+
+
+@app.get("/admin/quota")
+async def admin_quota(_admin: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """What is left of today's embedding and LLM quotas, and when they come back."""
+    return await quota_status(db)
 
 
 @app.get("/admin/evals")

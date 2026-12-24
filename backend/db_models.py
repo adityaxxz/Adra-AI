@@ -203,6 +203,17 @@ class RunStep(Base):
     run = relationship("AgentRun", back_populates="steps")
 
 
+class ApiUsage(Base):
+    """Calls and tokens sent to one AI provider in one hour (see backend/usage_store.py). Separate from AgentRun because
+    deleting a chat deletes its runs, but not the quota they used."""
+    __tablename__ = "api_usage"
+
+    hour = Column(DateTime(timezone=True), primary_key=True)
+    name = Column(String, primary_key=True)  # "embeddings", or the LLM provider ("groq")
+    calls = Column(Integer, default=0, nullable=False)
+    tokens = Column(Integer, default=0, nullable=False)
+
+
 class Feedback(Base):
     """A user's thumbs up/down on one AgentRun (the signal behind the feedback flywheel).
 

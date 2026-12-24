@@ -220,8 +220,24 @@ export interface AdminEvalItem {
   prompt: string;
 }
 
-// Admin-only (users.role = ADMIN): the judge's verdicts on real runs (online evals).
+interface RefillingQuota {
+  limit: number;
+  used: number;
+  remaining: number;
+  full_at: string | null;       // null: nothing used
+  reported_at: string | null;   // when Groq last reported it; null: counted by this app
+}
+
+export interface AdminQuota {
+  embeddings: { model: string; limit: number; used: number; remaining: number; exhausted: boolean; resets_at: string };
+  groq: { model: string; requests: RefillingQuota; tokens: RefillingQuota } | null;   // null: another LLM provider is set
+}
+
+// Admin-only (users.role = ADMIN)
 export const adminAPI = {
+  getQuota: async (): Promise<AdminQuota> => (await api.get('/admin/quota')).data,
+
+  // The judge's verdicts on real runs (online evals)
   listEvals: async (limit = 50): Promise<{ summary: AdminEvalSummary[]; items: AdminEvalItem[] }> => {
     const response = await api.get('/admin/evals', { params: { limit } });
     return response.data;

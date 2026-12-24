@@ -17,6 +17,8 @@ from dotenv import load_dotenv
 # here too rather than relying on some other module having imported it first.
 load_dotenv()
 
+from agent import usage as api_usage
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -149,6 +151,7 @@ def record_call(
     usage = usage or {}
     input_tokens = usage.get("input_tokens", 0) or 0
     output_tokens = usage.get("output_tokens", 0) or 0
+    api_usage.count(provider, tokens=input_tokens + output_tokens)
     prices = PRICES.get(model, {"in": 0.0, "out": 0.0})
     cost = (input_tokens * prices["in"] + output_tokens * prices["out"]) / 1_000_000
 
