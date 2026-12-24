@@ -7,24 +7,28 @@
  */
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { adminAPI, type AdminEvalItem, type AdminEvalSummary } from '../../../api-client';
+import { AdminLayout } from '../../../components/AdminLayout';
 import { LoadingScreen } from '../../../components/LoadingScreen';
-import { ThemeToggle } from '../../../components/ThemeToggle';
 
 const MODE_LABEL: Record<string, string> = {
-  question_answering: 'Q&A',
+  question_answering: 'Question',
   editing: 'Edit',
-  generation: 'New project',
+  generation: 'Build',
 };
+
+function why(item: AdminEvalItem): string {
+  if (item.trigger === 'thumbs_down') return 'The user rated it down';
+  return item.user_rating ? `Random sample, the user rated it ${item.user_rating}` : 'Random sample';
+}
 
 function percent(value: number | null) {
   return value === null ? '-' : `${Math.round(value * 100)}%`;
 }
 
 function Verdict({ passed }: { passed: boolean | null }) {
-  if (passed === null) return <span className="badge badge-zinc text-[10px]">not judged</span>;
-  return <span className={`badge ${passed ? 'badge-green' : 'badge-red'} text-[10px]`}>{passed ? 'pass' : 'fail'}</span>;
+  if (passed === null) return <span className="badge badge-zinc">Not judged</span>;
+  return <span className={`badge ${passed ? 'badge-green' : 'badge-red'}`}>{passed ? 'Passed' : 'Failed'}</span>;
 }
 
 export default function AdminEvalsPage() {
@@ -48,86 +52,66 @@ export default function AdminEvalsPage() {
 
   if (loading) return <LoadingScreen label="Loading evaluations" />;
 
+  if (error) return <AdminLayout><p className="text-sm text-danger" role="alert">{error}</p></AdminLayout>;
+
   return (
-    <div className="min-h-screen" style={{ background: 'var(--bg-base)', color: 'var(--text-primary)' }}>
-      <header className="flex items-center justify-between px-6 py-4 border-b" style={{ borderColor: 'var(--border)' }}>
-        <div className="flex items-center gap-3">
-          <Link href="/admin" className="text-sm" style={{ color: 'var(--text-secondary)' }}>&larr; Admin</Link>
-          <h1 className="text-lg font-semibold">Online evaluations</h1>
-        </div>
-        <ThemeToggle />
-      </header>
+    <AdminLayout>
+      <p className="max-w-2xl text-sm leading-relaxed text-fg-secondary">
+        An AI judge grades 1 in 10 real runs, picked at random, and every reply a user rated down.
+        Look at the trend rather than a single verdict: the judge is sometimes wrong.
+      </p>
 
-      <main className="max-w-5xl mx-auto px-6 py-6 space-y-6">
-        {error ? (
-          <div className="card p-6 text-sm" role="alert" style={{ color: 'var(--danger)' }}>{error}</div>
+      <section className="mt-10">
+        <h2 className="pb-3 text-base font-semibold">Last 7 days</h2>
+        {summary.length === 0 ? (
+          <p className="pt-4 border-t border-line text-sm text-fg-secondary">Nothing was graded in the last 7 days.</p>
         ) : (
-          <>
-            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-              The AI judge grades a random 1 in 10 real runs plus every reply a user rated thumbs-down.
-              Treat scores as a trend: the judge is sometimes wrong in either direction.
-            </p>
-
-            <section>
-              <h2 className="text-sm font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Last 7 days</h2>
-              {summary.length === 0 ? (
-                <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No graded runs in the last 7 days yet.</p>
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {summary.map((s) => (
-                    <div key={s.mode} className="card p-4">
-                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{MODE_LABEL[s.mode] ?? s.mode}</div>
-                      <div className="text-2xl font-semibold mt-1">{percent(s.pass_rate)}</div>
-                      <div className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                        passed &middot; avg score {percent(s.avg_score)} &middot; {s.judged} of {s.graded} judged
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section>
-              <h2 className="text-sm font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Recent verdicts</h2>
-              {items.length === 0 ? (
-                <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Nothing graded yet.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {items.map((it) => (
-                    <li key={it.run_id} className="card p-4">
-                      <button
-                        type="button"
-                        className="w-full text-left"
-                        aria-expanded={open === it.run_id}
-                        onClick={() => setOpen(open === it.run_id ? null : it.run_id)}
-                      >
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <Verdict passed={it.passed} />
-                          <span className="badge badge-blue text-[10px]">{MODE_LABEL[it.mode] ?? it.mode}</span>
-                          <span style={{ color: 'var(--text-muted)' }}>
-                            {it.trigger === 'thumbs_down' ? 'user rated it down' : 'random sample'}
-                            {it.user_rating && it.trigger !== 'thumbs_down' ? ` · user rated ${it.user_rating}` : ''}
-                          </span>
-                          <span className="ml-auto" style={{ color: 'var(--text-muted)' }}>
-                            {it.score === null ? '' : `score ${percent(it.score)} · `}
-                            {it.graded_at ? new Date(it.graded_at).toLocaleString() : ''}
-                          </span>
-                        </div>
-                        <p className="text-sm mt-2 truncate">{it.prompt}</p>
-                      </button>
-                      {open === it.run_id && (
-                        <p className="text-xs mt-3 whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
-                          {it.rationale}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </>
+          <table className="admin-table">
+            <thead><tr><th>Kind of run</th><th>Passed</th><th>Average score</th><th>Judged</th></tr></thead>
+            <tbody>
+              {summary.map(s => (
+                <tr key={s.mode}>
+                  <td className="font-medium">{MODE_LABEL[s.mode] ?? s.mode}s</td>
+                  <td className="text-lg font-semibold">{percent(s.pass_rate)}</td>
+                  <td>{percent(s.avg_score)}</td>
+                  <td>{s.judged} of {s.graded}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
-      </main>
-    </div>
+      </section>
+
+      <section className="mt-12">
+        <h2 className="pb-3 text-base font-semibold">Latest verdicts</h2>
+        {items.length === 0 ? (
+          <p className="pt-4 border-t border-line text-sm text-fg-secondary">Nothing has been graded yet.</p>
+        ) : (
+          <ul className="border-t border-line">
+            {items.map(it => {
+              const shown = open === it.run_id;
+              return (
+                <li key={it.run_id} className="border-b border-line">
+                  <button type="button" className="verdict-row" aria-expanded={shown} onClick={() => setOpen(shown ? null : it.run_id)}>
+                    <span className="w-24 shrink-0"><Verdict passed={it.passed} /></span>
+                    <span className="flex-1 min-w-0">
+                      <span className={`block text-sm text-fg ${shown ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>{it.prompt}</span>
+                      <span className="block mt-1 text-[13px] text-fg-secondary">{MODE_LABEL[it.mode] ?? it.mode}. {why(it)}.</span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      <span className="block text-sm font-semibold text-fg tabular-nums">{it.score === null ? 'No score' : percent(it.score)}</span>
+                      <span className="block mt-1 text-[13px] text-fg-secondary">
+                        {it.graded_at && new Date(it.graded_at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                      </span>
+                    </span>
+                  </button>
+                  {shown && <p className="sm:ml-28 pb-5 max-w-2xl text-sm leading-relaxed whitespace-pre-wrap text-fg-secondary">{it.rationale || 'The judge gave no reason.'}</p>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </AdminLayout>
   );
 }

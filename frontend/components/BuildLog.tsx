@@ -96,8 +96,8 @@ export function BuiltFiles({ files, openFile, onOpen }: { files: Record<string, 
         {shown.map(({ path, lines }) => (
           <li key={path}>
             <button type="button" onClick={() => onOpen(path)} aria-pressed={openFile === path} title={`Open ${path}`} className="build-row build-file">
-              <span className="w-2/5 shrink-0 truncate text-left font-mono text-[13px]">{path}</span>
-              <span className="build-bar" aria-hidden="true"><span style={{ width: `${((lines ?? 0) / longest) * 100}%` }} /></span>
+              <span className="flex-1 min-w-0 sm:flex-none sm:w-2/5 truncate text-left font-mono text-[13px]">{path}</span>
+              <span className="build-bar hidden sm:block" aria-hidden="true"><span style={{ width: `${((lines ?? 0) / longest) * 100}%` }} /></span>
               <span className="w-20 shrink-0 text-right text-xs text-fg-secondary tabular-nums">{lines === null ? 'not text' : plural(lines, 'line')}</span>
             </button>
           </li>

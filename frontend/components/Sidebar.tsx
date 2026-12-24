@@ -4,7 +4,9 @@ import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { ProfileMenu } from './ProfileMenu';
+import { setSidebarOpen, useSidebarOpen } from '../lib/sidebarDrawer';
 import { toast } from '../lib/toast';
+import { useEscape } from '../lib/useEscape';
 import { listChats, deleteChat, renameChat, onChatsChanged, type ChatSummary } from '../lib/chatStorage';
 
 interface Project {
@@ -222,6 +224,7 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
           {isActiveRepo && onNewChat && (
             <button
               onClick={onNewChat}
+              data-closes-menu
               className="sidebar-chat-item group flex items-center gap-2 !text-accent font-medium"
             >
               <PlusIcon />
@@ -264,12 +267,12 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
                     href={`/repositories/${repo.id}?session=${session.id}`}
                     onClick={() => onSelectSession?.(session.id)}
                     title={session.title}
-                    className={`sidebar-chat-item group-hover:pr-14 group-focus-within:pr-14 ${isActive ? 'active' : ''}`}
+                    className={`sidebar-chat-item has-actions group-hover:pr-14 group-focus-within:pr-14 ${isActive ? 'active' : ''}`}
                   >
                     <ChatIcon />
                     <span className="flex-1 truncate">{session.title}</span>
                   </Link>
-                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity text-fg-muted">
+                  <div className="chat-actions absolute right-2 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity text-fg-muted">
                     <button onClick={() => setRenaming(session.id)} className="p-0.5 rounded hover:text-fg" title="Rename chat" aria-label="Rename chat">
                       <PencilIcon />
                     </button>
@@ -336,8 +339,16 @@ export function Sidebar({
 
   const isDashboard = pathname === '/dashboard';
 
+  const drawerOpen = useSidebarOpen();
+  useEscape(drawerOpen, () => setSidebarOpen(false));
+
   return (
-    <aside className={`sidebar ${className}`}>
+    <>
+    <div className="sidebar-backdrop" data-open={drawerOpen} onClick={() => setSidebarOpen(false)} />
+    <aside
+      className={`sidebar ${className}`} data-open={drawerOpen}
+      onClick={e => { if ((e.target as HTMLElement).closest('a, [data-closes-menu]')) setSidebarOpen(false); }}   // it covers the page it leads to
+    >
       {/* Header */}
       <div className="px-4 pt-5 pb-3 shrink-0">
         <div className="flex items-center gap-3 mb-4">
@@ -450,5 +461,6 @@ export function Sidebar({
         <ProfileMenu user={user} onLogout={handleLogout} />
       </div>
     </aside>
+    </>
   );
 }

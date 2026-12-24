@@ -14,6 +14,7 @@ import { BuildLog, BuiltFiles, NOTHING_YET, duration, nextSteps, type BuildSteps
 import { ChatInput, type Mode } from '../../../components/ChatInput';
 import { AIAvatar } from '../../../components/ChatMessage';
 import { FilePanel } from '../../../components/FilePanel';
+import { MenuButton } from '../../../components/MenuButton';
 import { ProjectPrompt } from '../../../components/ProjectPrompt';
 import { Sidebar } from '../../../components/Sidebar';
 
@@ -244,20 +245,29 @@ export default function ProjectPage() {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ background: 'var(--bg-base)' }}>
+    <div className="flex app-screen overflow-hidden" style={{ background: 'var(--bg-base)' }}>
       <Sidebar projects={sidebarProjects} repositories={sidebarRepos} />
 
-      <main className="flex-1 min-w-0 flex flex-col overflow-hidden" style={{ marginLeft: '260px' }}>
-        <header className="shrink-0 flex items-center gap-2 px-6 py-3.5 border-b border-line">
+      <main className="beside-sidebar flex-1 min-w-0 flex flex-col overflow-hidden">
+        <header className="shrink-0 flex items-center gap-2 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-line">
+          <MenuButton />
           <div className="flex-1 min-w-0 mr-2">
             <h1 className="text-base font-semibold text-fg truncate" title={project.name}>{project.name}</h1>
-            <p className="text-xs text-fg-secondary">Project created {new Date(project.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+            <p className="text-xs text-fg-secondary truncate">Project created {new Date(project.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
           </div>
           {fileCount > 0 && (
             <>
-              <button onClick={() => setShowFiles(open => !open)} aria-expanded={showFiles} className={`btn-soft ${showFiles ? 'is-on' : ''}`}>Files</button>
-              <button onClick={handleDownload} disabled={downloading} className="btn-soft" title="Download the files as a ZIP" id="download-project-btn">
-                {downloading ? 'Zipping…' : 'Download'}
+              <button onClick={() => setShowFiles(open => !open)} aria-expanded={showFiles} aria-label="Files" className={`btn-soft ${showFiles ? 'is-on' : ''}`}>
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                </svg>
+                <span className="wide-only">Files</span>
+              </button>
+              <button onClick={handleDownload} disabled={downloading} className="btn-soft" title="Download the files as a ZIP" aria-label="Download" id="download-project-btn">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
+                </svg>
+                <span className="wide-only">{downloading ? 'Zipping…' : 'Download'}</span>
               </button>
             </>
           )}
@@ -271,7 +281,7 @@ export default function ProjectPage() {
 
         <div className="relative flex-1 min-h-0 flex">
           <div className="flex-1 min-w-0 flex flex-col">
-            <div className="flex-1 overflow-y-auto px-6 py-8">
+            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-8">
               <div className="chat-column flex flex-col gap-8">
                 <ProjectPrompt
                   prompt={project.prompt}
@@ -323,12 +333,12 @@ export default function ProjectPage() {
               </div>
             </div>
 
-            <div className="shrink-0 px-6 pb-5 pt-2">
+            <div className="shrink-0 px-3 sm:px-6 pb-3 sm:pb-5 pt-2">
               <ChatInput
                 inputRef={inputRef} value={message} onChange={setMessage} mode={mode} onMode={built ? setMode : undefined} onSend={continueInChat}
                 disabled={!canChat} busy={sending}
                 placeholder={!built || building ? 'You can ask about it and change it once it is built'
-                  : mode === 'ask' ? 'Ask how it works…' : 'Describe a change…'}
+                  : mode === 'ask' ? 'Ask a question…' : 'Describe a change…'}
               />
             </div>
           </div>

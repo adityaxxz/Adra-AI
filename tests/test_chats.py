@@ -94,7 +94,7 @@ async def test_nobody_can_reach_another_users_chats(client, db_session_maker):
 @pytest.mark.integration
 async def test_deleting_a_chat_or_its_repository_removes_it(client, db_session_maker, monkeypatch):
     from agent.repository import vector_store
-    monkeypatch.setattr(vector_store, "clear_collection", lambda name: None)
+    monkeypatch.setattr(vector_store, "delete_index", lambda name: None)
     await _save(client, _msg("a"))
     await _save(client, _msg("b"), chat="c2")
     assert (await client.delete(f"{URL}/c1")).status_code == 200

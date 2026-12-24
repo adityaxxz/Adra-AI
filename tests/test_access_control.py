@@ -114,7 +114,7 @@ async def test_a_github_repository_never_keeps_a_path_or_provider_sent_by_the_ca
 async def test_deleting_a_repository_only_removes_folders_under_uploaded_repos(
         client, db_session_maker, monkeypatch, tmp_path, inside):
     from agent.repository import vector_store
-    monkeypatch.setattr(vector_store, "clear_collection", lambda name: None)
+    monkeypatch.setattr(vector_store, "delete_index", lambda name: None)
     folder = tmp_path / ("uploaded_repos/u1_x_1" if inside else "backend")
     folder.mkdir(parents=True)
     (folder / "main.py").write_text("x")

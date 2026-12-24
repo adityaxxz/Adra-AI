@@ -10,7 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy import case, select, func, text, update
+from sqlalchemy import case, delete, select, func, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from prometheus_fastapi_instrumentator import Instrumentator
 from typing import Optional, List, Dict, Literal
@@ -37,7 +38,7 @@ from backend.auth import (
     oauth_callback, GoogleOAuth, GitHubOAuth, get_current_user,
     verify_token, Token, OAuthConfig
 )
-from backend.db_models import Base, User, UserRole, Project, Repository, Session, SessionMode, ProjectStatus, AgentRun, EvalResult, Feedback
+from backend.db_models import Base, DeletedIndex, User, UserRole, Project, Repository, Session, SessionMode, ProjectStatus, AgentRun, EvalResult, Feedback
 from backend.websocket_manager import manager, ProgressReporter
 from backend.background_tasks import task_manager, _indexing_message
 from backend.run_store import record_agent_run
@@ -185,6 +186,7 @@ async def lifespan(app: FastAPI):
         await conn.execute(text("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS prompt_versions JSON;"))
         await conn.execute(SEPARATE_CLONE_FOLDERS)
     await fail_orphaned_runs()
+    leftovers = asyncio.create_task(remove_deleted_indexes())   # noqa: F841 - in the background; kept so it isn't collected
     yield
     # Shutdown
     async with async_session() as db:
@@ -469,7 +471,8 @@ async def get_current_user_endpoint(current_user: dict = Depends(get_current_use
 @app.get("/me/limits")
 async def get_my_limits(current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """What the user may still do. The same rules as POST /projects, /repositories and /upload-folder."""
-    created = (await db.execute(select(User.projects_created_count).where(User.id == current_user["sub"]))).scalar() or 0
+    user = await db.get(User, current_user["sub"])
+    created = user.projects_created_count if user else 0
     providers = (await db.execute(select(Repository.provider).where(Repository.user_id == current_user["sub"]))).scalars().all()
     is_admin = current_user.get("email", "").lower() in ADMIN_EMAILS
     return {
@@ -477,6 +480,7 @@ async def get_my_limits(current_user: dict = Depends(get_current_user), db: Asyn
         "can_create_project": is_admin or created < 1,
         "can_add_github": is_admin or not any(p not in ("local", "generated") for p in providers),
         "can_upload_folder": is_admin or "local" not in providers,
+        "can_open_admin": user is not None and user.role == UserRole.ADMIN,   # the same rule as require_admin
     }
 
 
@@ -1069,7 +1073,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
     from agent.repository.vector_store import count_chunks
 
     reporter = ProgressReporter(session_id)
-    budget = None
+    budget = collection_name = None
 
     async with async_session() as db:
         try:
@@ -1081,6 +1085,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
                 await reporter.error("Repository not found")
                 return
 
+            collection_name = repository.collection_name
             await restore_repository(db, repository)
 
             # Determine repo path - prioritize local path for local repos
@@ -1142,6 +1147,8 @@ async def _run_indexing_task(repository_id: str, session_id: str):
         finally:
             indexing_repositories.discard(repository_id)
             manager.release_session(session_id)
+            if collection_name:
+                await drop_index_of_deleted(collection_name)
             if budget:
                 await budget.settle()
             await save_usage(db)
@@ -1227,28 +1234,17 @@ async def delete_repository(
         await delete_sessions(db, Session.repository_id == repository_id)
         await db.commit()
 
-        # Delete Qdrant collection if exists
-        from agent.repository.vector_store import clear_collection
-        try:
-            clear_collection(repository.collection_name)
-            logger.info(f"Cleared collection: {repository.collection_name}")
-        except Exception as e:
-            logger.warning(f"Failed to clear collection: {e}", exc_info=True)
-
-        # Delete uploaded files if they exist. Only ever inside uploaded_repos: older rows may hold any path.
-        if repository.local_path and repository.provider == 'local':
-            try:
-                import shutil
-                uploads = Path("uploaded_repos").resolve()
-                if uploads in Path(repository.local_path).resolve().parents and os.path.exists(repository.local_path):
-                    shutil.rmtree(repository.local_path)
-                    logger.info(f"Deleted local files: {repository.local_path}")
-            except Exception as e:
-                logger.warning(f"Failed to delete local files: {e}", exc_info=True)
-
-        # Delete repository from database
+        # The row and a note to delete its index go together, so the index can't be forgotten
+        name, folder = repository.collection_name, repository.local_path
+        await db.execute(insert(DeletedIndex).values(collection_name=name).on_conflict_do_nothing())
         await db.delete(repository)
         await db.commit()
+
+        await remove_deleted_indexes()
+        try:
+            await asyncio.to_thread(_remove_repository_folder, repository_id, folder)
+        except Exception as e:
+            logger.warning(f"Failed to delete the files of repository {repository_id}: {e}", exc_info=True)
 
         logger.info("Repository deleted successfully")
 
@@ -1493,6 +1489,49 @@ async def delete_repository_chat(
 # Generation Endpoints
 # =========================
 
+async def drop_index_of_deleted(collection_name: str) -> None:
+    """After indexing: if the repository was deleted meanwhile, its index has just been made again. Remove it. Never raises."""
+    try:
+        async with async_session() as db:
+            if (await db.execute(select(Repository.id).where(Repository.collection_name == collection_name))).first():
+                return
+            await db.execute(insert(DeletedIndex).values(collection_name=collection_name).on_conflict_do_nothing())
+            await db.commit()
+        await remove_deleted_indexes()
+    except Exception as e:
+        logger.error(f"Could not check for a leftover index {collection_name!r}: {e}", exc_info=True)
+
+
+async def remove_deleted_indexes() -> None:
+    """Delete the indexes of deleted repositories. One that can't be deleted now stays listed, and is tried again the next
+    time a repository is deleted and at every start (Heroku restarts the server daily). Never raises."""
+    from agent.repository.vector_store import delete_index
+    try:
+        async with async_session() as db:
+            for name in (await db.execute(select(DeletedIndex.collection_name))).scalars().all():
+                try:
+                    await asyncio.to_thread(delete_index, name)
+                except Exception as e:
+                    logger.warning(f"The index {name} of a deleted repository can't be deleted yet: {e}")
+                    continue
+                await db.execute(delete(DeletedIndex).where(DeletedIndex.collection_name == name))
+                await db.commit()
+    except Exception as e:
+        logger.error(f"Could not remove the indexes of deleted repositories: {e}", exc_info=True)
+
+
+def _remove_repository_folder(repository_id: str, path: Optional[str]) -> None:
+    """Delete a repository's files from the disk. Only its own folder: older rows may hold any path."""
+    from agent.repository.service import _remove_read_only
+    if not path or not os.path.isdir(path):
+        return
+    folder = Path(path).resolve()
+    uploaded, temporary = Path("uploaded_repos").resolve(), Path("temp_repos").resolve()
+    if uploaded in folder.parents or (folder.parent == temporary and folder.name in (repository_id, f"generated_{repository_id}")):
+        shutil.rmtree(folder, onerror=_remove_read_only)
+        logger.info(f"Deleted the files of repository {repository_id}")
+
+
 async def refresh_repository_index(repo_path: Optional[str], collection_name: Optional[str]) -> None:
     """Bring a repository's search index in line with its files on disk, after an edit run wrote them or a review
     restored or hand-edited them. Without this, Q&A and the edit planner kept retrieving the code as it was before the
@@ -1504,6 +1543,8 @@ async def refresh_repository_index(repo_path: Optional[str], collection_name: Op
         await asyncio.to_thread(index_repository, repo_path, collection_name, budget=RefreshBudget())
     except Exception as e:
         logger.warning(f"Search index refresh failed for {collection_name!r}: {e}")
+    finally:
+        await drop_index_of_deleted(collection_name)
 
 
 # One lock per repository: an edit and the re-indexing after it finish before the next edit on that repository starts.

@@ -24,7 +24,7 @@ interface ChatMessageProps {
 export function UserAvatar({ name }: { name?: string }) {
   return (
     <div
-      className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-semibold"
+      className="w-7 h-7 rounded-full shrink-0 hidden sm:flex items-center justify-center text-xs font-semibold"
       style={{ background: 'var(--accent-light)', color: 'var(--text-accent)', border: '1px solid var(--border-hover)' }}
     >
       {name?.[0]?.toUpperCase() || 'U'}
@@ -37,7 +37,7 @@ export function AIAvatar() {
     <img
       src="/logo.png"
       alt="Adra-AI"
-      className="w-7 h-7 rounded-lg shrink-0 object-contain"
+      className="w-7 h-7 rounded-lg shrink-0 object-contain hidden sm:block"
     />
   );
 }
@@ -103,7 +103,7 @@ export function ChatMessage({ message, fileOf, onOpenFile, onResolveEdits, anima
     >
       {isUser ? <UserAvatar name={userName} /> : <AIAvatar />}
 
-      <div className={`flex flex-col gap-2 min-w-0 ${isUser ? 'items-end max-w-[80%]' : 'items-start flex-1 pt-0.5'}`}>
+      <div className={`flex flex-col gap-2 min-w-0 ${isUser ? 'items-end max-w-[88%] sm:max-w-[80%]' : 'items-start flex-1 pt-0.5'}`}>
         {/* Message bubble */}
         {isUser ? (
           <div className="chat-bubble-user">

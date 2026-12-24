@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { accountAPI, projectsAPI, repositoriesAPI, type MyLimits } from '../../api-client';
 import { listRecentChats, onChatsChanged, type RecentChat } from '../../lib/chatStorage';
 import { timeAgo } from '../../lib/time';
+import { MenuButton } from '../../components/MenuButton';
 import { Sidebar } from '../../components/Sidebar';
 import { StartBox } from '../../components/StartBox';
 import { LoadingScreen } from '../../components/LoadingScreen';
@@ -55,8 +56,9 @@ export default function Dashboard() {
     <div className="min-h-screen flex" style={{ background: 'var(--bg-base)' }}>
       <Sidebar projects={projects} repositories={repositories} />
 
-      <main className="flex-1 min-w-0 flex flex-col" style={{ marginLeft: '260px' }}>
-        <div className="flex-1 w-full max-w-3xl mx-auto px-6 pt-[clamp(3rem,16vh,10rem)] pb-12">
+      <main className="beside-sidebar flex-1 min-w-0 flex flex-col">
+        <MenuButton className="mt-3 ml-3" />
+        <div className="flex-1 w-full max-w-3xl mx-auto px-4 sm:px-6 pt-[clamp(1.5rem,14vh,10rem)] pb-12">
           {loadFailed && (
             <div className="card p-4 mb-10 flex items-center justify-between gap-4 text-sm text-fg-secondary">
               Your projects and repositories could not be loaded.
@@ -64,7 +66,7 @@ export default function Dashboard() {
             </div>
           )}
 
-          <h1 className="mb-6 text-center text-3xl font-bold tracking-tight text-fg">What are we working on?</h1>
+          <h1 className="mb-6 text-center text-2xl sm:text-3xl font-bold tracking-tight text-fg">What are we working on?</h1>
           <StartBox limits={limits} />
 
           {recentChats.length > 0 && (
@@ -75,7 +77,7 @@ export default function Dashboard() {
                   <li key={chat.id}>
                     <Link href={`/repositories/${chat.repositoryId}?session=${chat.id}`} className="recent-chat">
                       <span className="flex-1 min-w-0 truncate text-sm text-fg">{chat.title}</span>
-                      <span className="max-w-[35%] truncate text-xs text-fg-secondary">{chat.repositoryName}</span>
+                      <span className="max-w-[30%] truncate text-xs text-fg-secondary">{chat.repositoryName}</span>
                       <span className="w-16 shrink-0 text-right text-xs text-fg-secondary">{timeAgo(chat.updatedAt)}</span>
                     </Link>
                   </li>

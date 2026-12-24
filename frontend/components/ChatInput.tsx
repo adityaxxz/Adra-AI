@@ -29,7 +29,8 @@ export function ChatInput({ inputRef, value, onChange, mode, onMode, onSend, pla
   return (
     <form
       onSubmit={e => { e.preventDefault(); if (canSend) onSend(); }}
-      className="chat-column flex items-center gap-3 rounded-2xl px-4 py-3 transition-all"
+      className="chat-column flex items-center gap-2 sm:gap-3 rounded-2xl px-2.5 sm:px-4 py-2.5 sm:py-3 transition-all"
+      title="Enter to send, Shift+Enter for a new line"
       style={{ background: 'var(--bg-elevated)', border: `1px solid ${busy ? 'var(--border-hover)' : 'var(--border)'}` }}
     >
       {onMode && (
@@ -56,7 +57,7 @@ export function ChatInput({ inputRef, value, onChange, mode, onMode, onSend, pla
         aria-label="Message"
         rows={1}
         disabled={disabled}
-        className="flex-1 bg-transparent text-sm outline-none resize-none py-0.5 leading-relaxed text-fg"
+        className="flex-1 min-w-0 bg-transparent text-sm outline-none resize-none py-0.5 leading-relaxed text-fg"
         style={{ maxHeight: 160, minHeight: '1.5rem' }}
         id="chat-input"
       />

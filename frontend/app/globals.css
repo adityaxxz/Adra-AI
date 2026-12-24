@@ -495,6 +495,38 @@ h1, h2, h3 {
   li:last-child > .recent-chat { border-bottom: 0; }
   .recent-chat:hover, .recent-chat:focus-visible { background: var(--bg-hover); outline: none; }
 
+  /* ---- Admin pages: one column, everything lined up in it ---- */
+  .admin-column { @apply w-full mx-auto px-4 sm:px-8; max-width: 60rem; }
+  .admin-tab { @apply pb-3 text-sm font-medium transition-colors; color: var(--text-secondary); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .admin-tab:hover { color: var(--text-primary); }
+  .admin-tab[aria-current='page'] { color: var(--accent); border-color: var(--accent); }
+
+  .quota-row {
+    @apply grid items-center gap-x-6 gap-y-1.5 py-4;
+    grid-template-columns: 6rem minmax(0, 1fr) 13rem 14rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .quota-bar { @apply h-2.5 rounded-full overflow-hidden; background: var(--bg-active); }
+  .quota-bar > div { @apply h-full rounded-full; }
+  .quota-number { @apply text-right text-sm tabular-nums; color: var(--text-secondary); }
+  .quota-when { @apply text-right text-sm; color: var(--text-secondary); }
+
+  .admin-table { @apply w-full table-fixed text-sm tabular-nums; border-top: 1px solid var(--border); }
+  .admin-table th { @apply px-0 py-2.5 text-right font-medium; color: var(--text-secondary); }
+  .admin-table td { @apply px-0 py-3 text-right; border-top: 1px solid var(--border); }
+  .admin-table :is(th, td):first-child { @apply text-left; }
+  .verdict-row { @apply flex items-start gap-4 w-full py-4 text-left transition-colors; }
+  .verdict-row:hover, .verdict-row:focus-visible { background: var(--bg-hover); outline: none; }
+
+  @media (max-width: 760px) {   /* number beside the name, then the bar, then when it is full again */
+    .quota-row { grid-template-columns: 1fr auto; }
+    .quota-bar { grid-column: 1 / -1; order: 1; }
+    .quota-when { grid-column: 1 / -1; order: 2; text-align: left; }
+    .verdict-row { flex-wrap: wrap; row-gap: 0.5rem; }
+    .verdict-row > :nth-child(2) { order: 1; flex-basis: 100%; }
+    .verdict-row > :nth-child(3) { margin-left: auto; }
+  }
+
   /* ---- A project's build: the list grows while it runs, then becomes the way into the files ---- */
   .build-list { @apply mt-3; border-top: 1px solid var(--border); }
   .build-row { @apply flex items-center gap-3 w-full px-3 py-2.5 text-sm; color: var(--text-primary); border-bottom: 1px solid var(--border); }
@@ -532,6 +564,38 @@ h1, h2, h3 {
   @media (max-width: 1180px) {
     .file-panel { position: absolute; right: 0; top: 0; z-index: 20; max-width: 100%; box-shadow: var(--shadow-md); }
   }
+
+  /* ---- Narrow screens (phones, small windows): the sidebar is a drawer, the file panel covers everything ---- */
+  .app-screen { height: 100vh; height: 100dvh; }        /* dvh: without what the phone's browser bars cover */
+  .beside-sidebar { margin-left: var(--sidebar-width); }
+  .menu-button { @apply hidden w-10 h-10 shrink-0 rounded-lg items-center justify-center transition-colors; color: var(--text-secondary); }
+  .menu-button:hover, .menu-button:focus-visible { background: var(--bg-hover); color: var(--text-primary); outline: none; }
+  .sidebar-backdrop { display: none; }
+  .narrow-only { display: none; }
+  @media (max-width: 900px) {
+    .beside-sidebar { margin-left: 0; }
+    .menu-button { display: flex; }
+    .wide-only { display: none !important; }
+    .narrow-only { display: inline; }
+    .sidebar {
+      --sidebar-width: min(300px, 84vw);
+      height: 100dvh; z-index: 50; visibility: hidden; transform: translateX(-100%);
+      transition: transform 0.22s ease-out, visibility 0s 0.22s;
+    }
+    .sidebar[data-open='true'] { visibility: visible; transform: none; box-shadow: var(--shadow-lg); transition: transform 0.22s ease-out; }
+    .sidebar-backdrop[data-open='true'] { display: block; position: fixed; inset: 0; z-index: 45; background: var(--overlay); }
+    .file-panel { position: fixed; inset: 0; z-index: 40; width: 100% !important; height: 100dvh; border-left: 0; }
+    .file-panel-handle { display: none; }
+    .drop-overlay { left: 1rem; }
+    input, textarea, select { font-size: 16px !important; }   /* smaller, and iPhones zoom the page in on every tap */
+  }
+  /* No mouse: nothing can appear on hover, and no folder can be dragged in */
+  @media (hover: none) {
+    .chat-actions { opacity: 1; }
+    .sidebar-chat-item.has-actions { padding-right: 3.5rem; }
+    .only-with-mouse { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { .sidebar { transition: none !important; } }
 
   .skeleton { @apply rounded-lg animate-pulse; background: var(--bg-hover); }
 
@@ -714,6 +778,8 @@ h1, h2, h3 {
    Prose / Markdown in chat
    =========================== */
 .prose-chat {
+  max-width: 100%;   /* long code scrolls inside its block, not the whole chat */
+  min-width: 0;
   font-size: 0.875rem;
   line-height: 1.7;
   color: var(--text-primary);

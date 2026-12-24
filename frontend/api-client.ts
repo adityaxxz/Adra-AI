@@ -177,6 +177,7 @@ export interface MyLimits {
   can_create_project: boolean;
   can_add_github: boolean;
   can_upload_folder: boolean;
+  can_open_admin: boolean;
 }
 
 export const accountAPI = {

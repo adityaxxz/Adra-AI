@@ -12,6 +12,7 @@ import { DeleteDialog } from '../../../components/DeleteDialog';
 import { useWebSocket } from '../../../websocket-hook';
 import { fileFinder } from '../../../lib/markdown';
 import { ChatInput, type Mode } from '../../../components/ChatInput';
+import { MenuButton } from '../../../components/MenuButton';
 import { FilePanel } from '../../../components/FilePanel';
 import { Sidebar } from '../../../components/Sidebar';
 import { IndexingBanner, type IndexStage } from '../../../components/IndexingBanner';
@@ -696,9 +697,9 @@ function RepositoryPageInner() {
   // ---- Render ----
   if (loading || !chatLoaded) {
     return (
-      <div className="flex h-screen overflow-hidden bg-canvas" aria-busy="true" aria-label="Loading repository">
+      <div className="flex app-screen overflow-hidden bg-canvas" aria-busy="true" aria-label="Loading repository">
         <Sidebar projects={sidebarProjects} repositories={sidebarRepos} />
-        <div className="flex-1 flex flex-col" style={{ marginLeft: '260px' }}>
+        <div className="beside-sidebar flex-1 min-w-0 flex flex-col">
           <div className="h-[61px] shrink-0 border-b border-line" />
           <div className="chat-column flex-1 px-6 py-8 space-y-8">
             <div className="skeleton h-10 w-2/5 ml-auto" />
@@ -725,7 +726,7 @@ function RepositoryPageInner() {
   const isReady = repository.is_indexed;
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ background: 'var(--bg-base)' }}>
+    <div className="flex app-screen overflow-hidden" style={{ background: 'var(--bg-base)' }}>
       {/* Sidebar */}
       <Sidebar
         projects={sidebarProjects}
@@ -737,25 +738,26 @@ function RepositoryPageInner() {
       />
 
       {/* Main content area — offset by sidebar */}
-      <div className="flex-1 flex flex-col overflow-hidden" style={{ marginLeft: '260px' }}>
+      <div className="beside-sidebar flex-1 min-w-0 flex flex-col overflow-hidden">
 
         {/* Top header bar */}
         <header
-          className="shrink-0 flex items-center gap-4 px-6 py-3.5 border-b"
+          className="shrink-0 flex items-center gap-2 sm:gap-4 px-3 sm:px-6 py-3 sm:py-3.5 border-b"
           style={{
             background: 'var(--nav-bg)',
             backdropFilter: 'blur(16px)',
             borderColor: 'var(--border)',
           }}
         >
-          <Link href="/dashboard" className="btn-ghost p-2 rounded-lg" style={{ color: 'var(--text-muted)' }}>
+          <MenuButton />
+          <Link href="/dashboard" className="btn-ghost p-2 rounded-lg wide-only" style={{ color: 'var(--text-muted)' }}>
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
             </svg>
           </Link>
 
           <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 wide-only"
             style={{ background: 'var(--accent-light)', border: '1px solid var(--border-hover)', color: 'var(--accent)' }}
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -777,6 +779,7 @@ function RepositoryPageInner() {
               <button
                 onClick={() => setShowFiles(open => !open)}
                 aria-expanded={showFiles}
+                aria-label="Files"
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all duration-200 ${
                   showFiles
                     ? 'bg-indigo-600 border-indigo-500 text-white hover:bg-indigo-700'
@@ -788,7 +791,7 @@ function RepositoryPageInner() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                     d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
                 </svg>
-                Files
+                <span className="wide-only">Files</span>
               </button>
             )}
 
@@ -799,13 +802,14 @@ function RepositoryPageInner() {
                 disabled={downloading}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all duration-200 bg-accent-soft border-[var(--border-hover)] hover:border-accent text-accent disabled:opacity-60 disabled:cursor-wait"
                 title="Download the current project files as a ZIP"
+                aria-label="Download"
                 id="download-repo-btn"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                     d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
                 </svg>
-                {downloading ? 'Zipping…' : 'Download'}
+                <span className="wide-only">{downloading ? 'Zipping…' : 'Download'}</span>
               </button>
             )}
 
@@ -841,7 +845,7 @@ function RepositoryPageInner() {
         {/* ---- Chat area ---- */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {/* Messages scroll area */}
-          <div className="flex-1 overflow-y-auto px-6 py-6" id="chat-messages">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6" id="chat-messages">
           <div className="chat-column min-h-full flex flex-col gap-7">
             {currentSession.messages.length === 0 ? (
               /* Empty state */
@@ -912,7 +916,7 @@ function RepositoryPageInner() {
 
           {/* ---- Input bar ---- */}
           <div
-            className="shrink-0 px-6 pb-5 pt-2"
+            className="shrink-0 px-3 sm:px-6 pb-3 sm:pb-5 pt-2"
           >
             <ChatInput
               inputRef={textareaRef} value={input} onChange={setInput} mode={mode} onMode={isReady ? setMode : undefined} onSend={handleSubmit}
@@ -921,8 +925,8 @@ function RepositoryPageInner() {
                 !isReady
                   ? 'Repository is not indexed yet…'
                   : mode === 'ask'
-                  ? 'Ask about your codebase… (Enter to send, Shift+Enter for newline)'
-                  : 'Describe changes to make… (Enter to send)'
+                  ? 'Ask a question…'
+                  : 'Describe a change…'
               }
             />
           </div>

@@ -181,3 +181,33 @@ async def test_a_failed_edit_does_not_block_reviews_forever(client, db_session_m
     monkeypatch.setattr(M.task_manager, "execute_repository_editing", dies)
     await client.post("/generate", json={"prompt": "x", "mode": "editing", "repository_id": "r1"})
     assert (await client.post("/repositories/r1/edits/s1/resolve", json={"accept": ["a.py"]})).status_code == 200
+
+
+async def test_deleting_a_repository_while_it_is_indexed_leaves_no_index_behind(client, db_session_maker, tmp_path, monkeypatch):
+    """The indexing went on and made the index again, so code someone had deleted stayed in the search database."""
+    from agent.repository import vector_store
+    (tmp_path / "a.py").write_text("x = 1", encoding="utf-8")
+    async with db_session_maker() as db:
+        await _seed(db, tmp_path, {"a.py": "x = 1"})
+    monkeypatch.setattr(M, "async_session", db_session_maker)
+    monkeypatch.setattr(vector_store, "count_chunks", lambda name: 1)
+    indexes = set()
+    monkeypatch.setattr(vector_store, "delete_index", indexes.discard)
+    deleted = []
+
+    async def index(**kwargs):
+        if deleted == ["next"]:
+            deleted.append((await client.delete("/repositories/r1")).status_code)
+        indexes.add("repo_r1")
+        return {"success": True}
+    monkeypatch.setattr(M.task_manager, "index_repository_task", index)
+
+    await client.post("/repositories/r1/index?session_id=s")
+    assert indexes == {"repo_r1"}, "an ordinary run keeps its index"
+    deleted.append("next")
+    await client.post("/repositories/r1/index?session_id=s")
+    assert deleted[1] == 200 and indexes == set()
+
+    monkeypatch.setattr(M, "index_repository", lambda *args, **kwargs: indexes.add("repo_r1"))
+    await M.refresh_repository_index(str(tmp_path), "repo_r1")          # the re-indexing after an edit
+    assert indexes == set()

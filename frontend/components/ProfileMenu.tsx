@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { accountAPI, type MyLimits } from '../api-client';
 import { setTheme, useTheme } from '../lib/theme';
 import { timeUntil } from '../lib/time';
@@ -31,7 +32,7 @@ function RequestsLeft({ requests }: { requests: MyLimits['requests'] }) {
 /** The user's name at the bottom of the sidebar. Opens a menu with their requests left, the theme and logging out. */
 export function ProfileMenu({ user, onLogout }: { user: { name?: string; email?: string } | null; onLogout: () => void }) {
   const [open, setOpen] = useState(false);
-  const [requests, setRequests] = useState<MyLimits['requests'] | null>(null);
+  const [limits, setLimits] = useState<MyLimits | null>(null);
   const [failed, setFailed] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -42,7 +43,7 @@ export function ProfileMenu({ user, onLogout }: { user: { name?: string; email?:
     if (!open) return;
     // Asked for each time it opens, so the count is current
     setFailed(false);
-    accountAPI.getLimits().then(limits => setRequests(limits.requests)).catch(() => setFailed(true));
+    accountAPI.getLimits().then(setLimits).catch(() => setFailed(true));
     const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -54,7 +55,7 @@ export function ProfileMenu({ user, onLogout }: { user: { name?: string; email?:
         <div className="profile-menu" id="profile-menu">
           <p className="px-3 pt-2 pb-2.5 text-xs text-fg-muted truncate" title={user?.email}>{user?.email}</p>
           <div className="divider !my-0" />
-          {requests ? <RequestsLeft requests={requests} /> : !failed && <div className="skeleton h-12 m-3" />}
+          {limits ? <RequestsLeft requests={limits.requests} /> : !failed && <div className="skeleton h-12 m-3" />}
           <div className="flex items-center justify-between px-3 py-2.5 text-sm text-fg">
             Theme
             <div className="flex rounded-lg p-0.5" style={{ background: 'var(--bg-active)' }}>
@@ -72,6 +73,15 @@ export function ProfileMenu({ user, onLogout }: { user: { name?: string; email?:
             </div>
           </div>
           <div className="divider !my-1" />
+          {limits?.can_open_admin && (
+            <Link href="/admin" onClick={() => setOpen(false)} className="profile-menu-item">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M9 12l2 2 4-4m5.6-4A12 12 0 0112 3a12 12 0 01-8.6 3A12 12 0 003 9c0 5.6 3.8 10.3 9 11.6 5.2-1.3 9-6 9-11.6 0-1-.1-2-.4-3z" />
+              </svg>
+              Admin
+            </Link>
+          )}
           <button type="button" onClick={onLogout} className="profile-menu-item">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}

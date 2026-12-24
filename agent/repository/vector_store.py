@@ -128,6 +128,11 @@ def set_file_hash(chunk_ids: list[str], file_hash: str, collection_name: str = N
         logger.warning(f"set_file_hash failed for {len(chunk_ids)} chunk(s) in {name!r}: {e}")
 
 
+def delete_index(collection_name: str) -> None:
+    """Delete a repository's index. Fine if there is none; raises if the search database can't be reached."""
+    client.delete_collection(collection_name)
+
+
 def clear_collection(collection_name: str = None) -> None:
     """Clear a specific collection. Uses active collection if not specified."""
     name = collection_name or _active_collection_name

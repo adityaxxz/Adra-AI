@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 import backend.guardrails as BG
 import backend.main as M
-from backend.db_models import AgentRun, Chat, Project, Repository, Session, SessionMode, User
+from backend.db_models import AgentRun, Chat, Project, Repository, Session, SessionMode, User, UserRole
 
 pytestmark = pytest.mark.integration
 
@@ -164,3 +164,15 @@ async def test_deleting_does_not_give_requests_back_but_removes_what_they_held(c
         assert not {s.id for s in kept} & {"u1-0", "u1-1"}, "a run still going must not find its session again"
         assert all(s.result is None and s.messages == [] and not s.repository_id and not s.project_id for s in kept)
         assert (await db.execute(select(AgentRun))).first() is None
+
+
+async def test_only_those_who_can_open_the_admin_page_are_offered_it(client, db_session_maker, monkeypatch):
+    async def offered_and_opens():
+        return (await client.get("/me/limits")).json()["can_open_admin"], (await client.get("/admin/quota")).status_code
+    assert await offered_and_opens() == (False, 403)
+    monkeypatch.setattr(M, "ADMIN_EMAILS", ["u1@example.com"])
+    assert await offered_and_opens() == (False, 403), "that list lifts the account limits; it doesn't open the page"
+    async with db_session_maker() as db:
+        (await db.get(User, "u1")).role = UserRole.ADMIN
+        await db.commit()
+    assert await offered_and_opens() == (True, 200)

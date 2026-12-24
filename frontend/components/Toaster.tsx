@@ -8,7 +8,7 @@ export function Toaster() {
   useEffect(() => onToasts(setToasts), []);
 
   return (
-    <div className="fixed bottom-24 right-6 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-3rem)]" aria-live="polite">
+    <div className="fixed bottom-24 right-4 sm:right-6 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]" aria-live="polite">
       {toasts.map(t => (
         <div
           key={t.id}

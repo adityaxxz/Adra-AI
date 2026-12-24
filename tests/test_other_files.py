@@ -110,7 +110,7 @@ async def test_indexing_saves_a_cloned_repositorys_files(client, db_session_make
 
 async def test_deleting_the_repository_deletes_its_saved_files(client, db_session_maker, monkeypatch):
     from agent.repository import vector_store
-    monkeypatch.setattr(vector_store, "clear_collection", lambda name: None)
+    monkeypatch.setattr(vector_store, "delete_index", lambda name: None)
     repo_id = await _upload(client, SITE)
     assert (await client.delete(f"/repositories/{repo_id}")).status_code == 200
     async with db_session_maker() as db:

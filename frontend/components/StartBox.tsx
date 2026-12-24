@@ -141,10 +141,10 @@ export function StartBox({ limits }: { limits: MyLimits | null }) {
     );
   }
 
-  const hint = !adding && blockedUntil
-    ? `You can build again ${timeUntil(blockedUntil)}. ${canAddGitHub || canUpload ? 'You can still add a repository.' : ''}`
-    : !canBuild ? `${NO_PROJECT} You can still add ${canAddGitHub && canUpload ? 'code from GitHub or a folder' : canAddGitHub ? 'a GitHub repository' : 'a folder'}.`
-    : canUpload ? 'You can also drop a folder anywhere on this page' : '';
+  const hint: { text: string; dropping?: boolean } = !adding && blockedUntil
+    ? { text: `You can build again ${timeUntil(blockedUntil)}. ${canAddGitHub || canUpload ? 'You can still add a repository.' : ''}` }
+    : !canBuild ? { text: `${NO_PROJECT} You can still add ${canAddGitHub && canUpload ? 'code from GitHub or a folder' : canAddGitHub ? 'a GitHub repository' : 'a folder'}.` }
+    : { text: canUpload ? 'You can also drop a folder anywhere on this page' : '', dropping: true };
 
   return (
     <div>
@@ -178,13 +178,13 @@ export function StartBox({ limits }: { limits: MyLimits | null }) {
                 type="button" onClick={chooseLink} disabled={!!busy || !canAddGitHub} aria-pressed={wantsLink && canAddGitHub}
                 title={canAddGitHub ? 'Add a public repository, up to 50 MB' : NO_GITHUB} className="start-option"
               >
-                <GitHubIcon /> GitHub repo
+                <GitHubIcon /> <span>GitHub<span className="wide-only"> repo</span></span>
               </button>
               <button
                 type="button" id="folder-upload-btn" onClick={() => pickerRef.current?.click()} disabled={!!busy || !canUpload}
                 title={canUpload ? `Up to ${MAX_UPLOAD_FILES.toLocaleString()} files and ${MAX_UPLOAD_MB} MB` : NO_UPLOAD} className="start-option"
               >
-                <FolderIcon /> Upload folder
+                <FolderIcon /> <span><span className="wide-only">Upload folder</span><span className="narrow-only">Folder</span></span>
               </button>
             </>
           )}
@@ -195,7 +195,7 @@ export function StartBox({ limits }: { limits: MyLimits | null }) {
       </form>
 
       <p role="status" className={`mt-3 min-h-[1.25rem] text-center text-[13px] ${error ? 'text-danger' : busy ? 'text-fg' : 'text-fg-muted'}`}>
-        {error ?? busy ?? hint}
+        {error ?? busy ?? <span className={hint.dropping ? 'only-with-mouse' : ''}>{hint.text}</span>}
       </p>
 
       <input

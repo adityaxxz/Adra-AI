@@ -117,6 +117,14 @@ class RepositoryOtherFiles(Base):
     left_out = Column(Text, nullable=False, default="[]")  # JSON list of paths that didn't fit
 
 
+class DeletedIndex(Base):
+    """The search index of a deleted repository, until it is really gone (it is in another database, which can be down)."""
+    __tablename__ = "deleted_indexes"
+
+    collection_name = Column(String, primary_key=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class Session(Base):
     __tablename__ = "sessions"
     

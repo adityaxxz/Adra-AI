@@ -48,7 +48,7 @@ export function ProjectPrompt({ prompt, userName, fileCount, hasChatCopy, onRebu
           </div>
         </form>
       ) : (
-        <div className="min-w-0 max-w-[80%] flex flex-col items-end gap-1.5">
+        <div className="min-w-0 max-w-[88%] sm:max-w-[80%] flex flex-col items-end gap-1.5">
           <p className="chat-bubble-user whitespace-pre-wrap break-words">
             {long && !open ? `${prompt.slice(0, LONG).trimEnd()}…` : prompt}
           </p>
