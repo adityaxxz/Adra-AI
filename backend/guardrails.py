@@ -14,8 +14,9 @@ from sqlalchemy import func, select
 from backend.db_models import Session
 
 MAX_PROMPT_CHARS = int(os.getenv("MAX_PROMPT_CHARS", "8000"))
-LIMIT_PER_HOUR = int(os.getenv("GENERATION_LIMIT_PER_HOUR", "20"))     # 0 = no hourly limit
-LIMIT_PER_DAY = int(os.getenv("GENERATION_LIMIT_PER_DAY", "40"))       # 0 = no daily limit
+# Everyone shares Groq's 100 requests a day (free tier): a question uses 1, an edit at least 3, a new project more.
+LIMIT_PER_HOUR = int(os.getenv("GENERATION_LIMIT_PER_HOUR", "10"))     # 0 = no hourly limit
+LIMIT_PER_DAY = int(os.getenv("GENERATION_LIMIT_PER_DAY", "20"))       # 0 = no daily limit
 
 
 def check_prompt(prompt: str, max_chars: Optional[int] = None) -> None:
@@ -28,7 +29,7 @@ def check_prompt(prompt: str, max_chars: Optional[int] = None) -> None:
         )
 
 
-def _wait_text(seconds: int) -> str:
+def wait_text(seconds: float) -> str:
     minutes = max(1, round(seconds / 60))
     if minutes < 60:
         return f"{minutes} minute{'s' if minutes != 1 else ''}"
@@ -60,6 +61,6 @@ async def enforce_rate_limit(db, user_id: str, *, per_hour: Optional[int] = None
         retry_after = max(1, int((oldest + span - now).total_seconds()))
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"You've reached the limit of {limit} requests per {label}. Please try again in {_wait_text(retry_after)}.",
+            detail=f"You've reached the limit of {limit} requests per {label}. Please try again in {wait_text(retry_after)}.",
             headers={"Retry-After": str(retry_after)},
         )

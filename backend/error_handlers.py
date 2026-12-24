@@ -72,12 +72,12 @@ async def generic_exception_handler(request: Request, exc: Exception):
 
 
 async def not_found_exception_handler(request: Request, exc: StarletteHTTPException):
-    """Handle 404 errors."""
+    """Handle errors raised by the framework itself: unknown routes, wrong methods, unreadable uploads."""
     return JSONResponse(
-        status_code=status.HTTP_404_NOT_FOUND,
+        status_code=exc.status_code,
         content={
             "error": True,
-            "message": "Resource not found",
+            "message": "Resource not found" if exc.status_code == status.HTTP_404_NOT_FOUND else str(exc.detail),
             "path": str(request.url.path)
         }
     )

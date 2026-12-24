@@ -112,7 +112,7 @@ async def test_resolve_leaves_a_file_alone_if_it_changed_since_the_run(client, d
 @pytest.fixture
 def index_calls(monkeypatch):
     calls = []
-    monkeypatch.setattr(M, "index_repository", lambda path, collection: calls.append((str(path), collection)))
+    monkeypatch.setattr(M, "index_repository", lambda path, collection, budget: calls.append((str(path), collection)))
     return calls
 
 

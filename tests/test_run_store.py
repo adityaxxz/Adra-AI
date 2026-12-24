@@ -190,21 +190,21 @@ async def test_an_edit_run_refreshes_the_search_index_after_writing(db_session_m
     """Live bug: Ask mode answered from the pre-edit code because nothing re-indexed after an edit."""
     calls = []
     await _edit_run(db_session_maker, monkeypatch, "s-e1", {"success": True, "edited_files": {"style.css": "x"}},
-                    lambda path, coll: calls.append((path, coll)))
+                    lambda path, coll, budget: calls.append((path, coll)))
     assert calls == [("/repo", "repo_c")]
 
 
 @pytestmark_db
 async def test_a_failed_or_empty_edit_run_does_not_reindex(db_session_maker, monkeypatch):
     calls = []
-    await _edit_run(db_session_maker, monkeypatch, "s-e2", {"success": False, "error": "boom"}, lambda *a: calls.append(a))
-    await _edit_run(db_session_maker, monkeypatch, "s-e3", {"success": True, "edited_files": {}}, lambda *a: calls.append(a))
+    await _edit_run(db_session_maker, monkeypatch, "s-e2", {"success": False, "error": "boom"}, lambda *a, **kw: calls.append(a))
+    await _edit_run(db_session_maker, monkeypatch, "s-e3", {"success": True, "edited_files": {}}, lambda *a, **kw: calls.append(a))
     assert calls == []
 
 
 @pytestmark_db
 async def test_a_failed_index_refresh_cannot_break_the_edit_run(db_session_maker, monkeypatch):
-    def explode(*a):
+    def explode(*a, **kw):
         raise RuntimeError("qdrant down")
 
     session = await _edit_run(db_session_maker, monkeypatch, "s-e4", {"success": True, "edited_files": {"a": "b"}}, explode)

@@ -1,5 +1,8 @@
 import logging
 import os
+import shutil
+import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Optional
 import subprocess
@@ -12,10 +15,18 @@ from agent.repository.models import IndexingStats, DEFAULT_RETRIEVAL_K
 
 logger = logging.getLogger(__name__)
 
+MAX_CLONE_BYTES = int(os.getenv("MAX_CLONE_MB", "50")) * 1024 * 1024
+CLONE_TIMEOUT_SEC = int(os.getenv("CLONE_TIMEOUT_SEC", "120"))
+
+
+class RepositoryRefused(Exception):
+    """A repository over one of the limits. The message is written for the user and shown as it is."""
+
+
 #! Orchestration layer for repo aware RAG
 
 def index_repository(repo_path: str, collection_name: str = "repo_chunks", reset: bool = False,
-                     on_progress: Optional[Callable[[int, int], None]] = None) -> IndexingStats:
+                     on_progress: Optional[Callable[[int, int], None]] = None, budget=None) -> IndexingStats:
     """
     Scan a repository, chunk files, generate embeddings and store them in Qdrant.
     Implements incremental indexing with file hashing.
@@ -24,6 +35,9 @@ def index_repository(repo_path: str, collection_name: str = "repo_chunks", reset
     Incremental runs embed and store one file at a time, so a run that stops part-way (an embedding rate limit) keeps
     every file it finished and the next run picks up where it stopped. `on_progress(done, total)` is called as files
     that need embedding are finished.
+
+    `budget.approve(total, needed)` is called before anything is embedded, with the number of chunks in the repository
+    and in the files that changed; it raises to refuse the run. `budget.spent` then counts the chunks embedded.
     """
     set_active_collection(collection_name)
 
@@ -99,6 +113,10 @@ def index_repository(repo_path: str, collection_name: str = "repo_chunks", reset
         # re-diffs exactly the files that didn't finish.
         work = [(f, True) for f in files_to_chunk_diff] + [(f, False) for f in files_to_full_index]
         total = len(work)
+        if budget:
+            changed = {file.path for file, _ in work}
+            pieces = [chunk.file_path in changed for chunk in chunk_repository(files)]
+            budget.approve(len(pieces), sum(pieces))
         if on_progress and total:
             on_progress(0, total)
 
@@ -131,6 +149,8 @@ def index_repository(repo_path: str, collection_name: str = "repo_chunks", reset
             if to_embed:
                 index_chunks(to_embed, collection_name)
                 stats.chunks_created += len(to_embed)
+                if budget:
+                    budget.spent += len(to_embed)
             # Kept chunks still carry the old file_hash; stamp the new one (payload only, no embedding), or the file's
             # chunks disagree and a later revert to the old content would be skipped while a re-embedded chunk is stale.
             set_file_hash(kept, file.file_hash, collection_name)
@@ -229,16 +249,54 @@ def clone_github_repo(github_url: str, target_dir: str = None) -> str:
     target_path = Path(target_dir)
     target_path.parent.mkdir(parents=True, exist_ok=True)
     
-    # Clone the repository
-    try:
-        subprocess.run(
+    # Clone the latest version only, stopping as soon as it takes too long or too much disk
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(
             # core.symlinks=false: links in the repo become small text files, so none can point at the server's files
-            ["git", "clone", "-c", "core.symlinks=false", github_url, str(target_path)],
-            check=True,
-            capture_output=True,
-            text=True
+            ["git", "clone", "--quiet", "--depth", "1", "-c", "core.symlinks=false", github_url, str(target_path)],
+            stdout=subprocess.DEVNULL, stderr=errors,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},   # a private repo fails instead of asking for a login
         )
-        logger.info(f"Successfully cloned {github_url} to {target_path}")
-        return str(target_path)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Failed to clone repository: {e.stderr}")
+        deadline = time.monotonic() + CLONE_TIMEOUT_SEC
+        refused = None
+        while refused is None:
+            finished = process.poll() is not None
+            if _folder_bytes(target_path) > MAX_CLONE_BYTES:
+                refused = f"This repository is too large to add. The limit is {MAX_CLONE_BYTES // 1024 ** 2} MB."
+            elif finished:
+                break
+            elif time.monotonic() > deadline:
+                refused = "Downloading this repository from GitHub took too long. Please try again, or add a smaller one."
+            else:
+                time.sleep(0.5)
+        if refused:
+            process.kill()
+            process.wait()
+            shutil.rmtree(target_path, onerror=_remove_read_only)
+            raise RepositoryRefused(refused)
+        if process.returncode:
+            errors.seek(0)
+            raise RuntimeError(f"Failed to clone repository: {errors.read().decode('utf-8', 'replace')}")
+    logger.info(f"Successfully cloned {github_url} to {target_path}")
+    return str(target_path)
+
+
+def _folder_bytes(path: Path) -> int:
+    """Size of a folder that is still being written: files can vanish while it is read."""
+    total = 0
+    for root, _, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _remove_read_only(remove, path, _error) -> None:
+    """Git marks its files read-only, which stops Windows from deleting them."""
+    try:
+        os.chmod(path, 0o700)
+        remove(path)
+    except OSError:
+        logger.warning(f"could not remove {path}")

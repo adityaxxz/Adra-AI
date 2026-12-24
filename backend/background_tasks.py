@@ -11,7 +11,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent.graph import project_generation_agent, repository_editing_agent, question_answering_agent
-from agent.repository.service import index_repository, clone_github_repo
+from agent.repository.service import RepositoryRefused, index_repository
 from backend.websocket_manager import ProgressReporter, manager
 from agent.guardrails import describe_redactions
 from agent.repository.vector_store import set_active_collection
@@ -57,7 +57,7 @@ def _attach_run_metrics(exc: BaseException) -> None:
         exc.run_metrics = run.snapshot()
 
 
-def _user_message(exc: BaseException, *, editing: bool) -> str:
+def _user_message(exc: BaseException, *, editing: bool = False, generating: bool = False) -> str:
     """What the chat shows when a run fails. The raw error (provider JSON, stack details) stays in the
     logs and in the result's `error` field; users get the kind of problem and what to do."""
     kind, _ = classify_rate_limit(exc)
@@ -68,6 +68,8 @@ def _user_message(exc: BaseException, *, editing: bool) -> str:
         text = "Adra-AI is getting a lot of requests right now. Please try again in a minute."
     elif editing:
         text = "Something went wrong while making these changes. Please try again."
+    elif generating:
+        text = "Something went wrong while generating your project. Please try again."
     else:
         text = "Something went wrong while answering your question. Please try again."
     # A failed editing run restores every file it wrote (restore_originals), so this is true.
@@ -77,6 +79,8 @@ def _user_message(exc: BaseException, *, editing: bool) -> str:
 def _indexing_message(exc: BaseException, done: int = 0, total: int = 0) -> str:
     """What the repository page shows when indexing fails: the kind of problem, plus how far it got. Files that were
     finished stay in the index (they're stored one by one), so trying again picks up from there."""
+    if isinstance(exc, RepositoryRefused):
+        return str(exc)
     kind, _ = classify_rate_limit(exc)
     low = str(exc).lower()
     if kind == "daily":
@@ -205,11 +209,13 @@ class BackgroundTaskManager:
 
         except Exception as e:
             logger.error(f"Project generation failed: {e}", exc_info=True)
-            await reporter.error(f"Project generation failed: {str(e)}")
+            user_message = _user_message(e, generating=True)
+            await reporter.error(user_message)
             record_agent_run("generation", "failure")
             return {
                 "success": False,
-                "error": str(e),
+                "error": str(e),                  # raw: the run store and evals read this
+                "user_message": user_message,     # what the project page shows
                 "metrics": getattr(e, "run_metrics", None),
                 "task_id": task_id
             }
@@ -532,7 +538,8 @@ class BackgroundTaskManager:
         self,
         session_id: str,
         repo_path: str,
-        collection_name: str
+        collection_name: str,
+        budget=None,
     ) -> Dict:
         """Index a repository in the background, reporting real progress: `scanning`, then `embedding` frames with
         "N of M files" as each file is stored. The caller sends the final `complete` once the repository row is
@@ -554,7 +561,7 @@ class BackgroundTaskManager:
             await reporter.update("scanning", "Scanning files", progress=0)
             stats = await loop.run_in_executor(
                 self.executor,
-                lambda: index_repository(repo_path, collection_name, on_progress=on_progress),
+                lambda: index_repository(repo_path, collection_name, on_progress=on_progress, budget=budget),
             )
             await reporter.update("saving", "Saving", progress=100)
             return {

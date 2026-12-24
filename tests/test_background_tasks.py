@@ -206,7 +206,7 @@ def test_indexing_failures_say_what_happened_and_how_far_it_got():
 async def test_indexing_reports_real_progress_and_a_friendly_error(monkeypatch):
     frames = _Frames(monkeypatch)
 
-    def fake_index(repo_path, collection_name, on_progress=None):
+    def fake_index(repo_path, collection_name, on_progress=None, budget=None):
         on_progress(0, 4)
         on_progress(1, 4)
         raise RuntimeError("429 RESOURCE_EXHAUSTED {'quota': 'per day'}")

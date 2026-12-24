@@ -2,8 +2,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import asyncio
+import hmac
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Query, Request, UploadFile, File, Form, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Query, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -43,7 +44,7 @@ from backend.feedback_store import save_feedback
 from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_session, is_sampled
 from backend.guardrails import check_prompt, enforce_rate_limit
 from backend.edit_review import apply_review
-from backend.usage_store import quota_status, save_usage
+from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
 from backend.chat_store import delete_chat, get_chat, list_chats, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import is_own_file
@@ -169,8 +170,11 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-# FastAPI app
-app = FastAPI(title="Adra-AI API", version="1.0.0", lifespan=lifespan)
+IN_PRODUCTION = "DYNO" in os.environ   # set by Heroku on every process
+
+# FastAPI app. The API docs are for local development; in production they would only be a map for an attacker.
+app = FastAPI(title="Adra-AI API", version="1.0.0", lifespan=lifespan,
+              **(dict(docs_url=None, redoc_url=None, openapi_url=None) if IN_PRODUCTION else {}))
 
 # Configure rate limiting
 # TEMPORARILY DISABLED FOR TESTING
@@ -979,6 +983,9 @@ async def download_repository(
     )
 
 
+indexing_repositories: set[str] = set()   # being indexed right now; two runs on one repository would mix up its index
+
+
 async def _run_indexing_task(repository_id: str, session_id: str):
     """Resolve the repo on disk (rehydrate or clone) and index it into Qdrant.
 
@@ -1000,6 +1007,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
     from agent.repository.vector_store import count_chunks
 
     reporter = ProgressReporter(session_id)
+    budget = None
 
     async with async_session() as db:
         try:
@@ -1040,10 +1048,12 @@ async def _run_indexing_task(repository_id: str, session_id: str):
                 await reporter.error("Repository URL or local path must be provided")
                 return
 
+            budget = IndexBudget(repository.user_id, async_session)
             task_result = await task_manager.index_repository_task(
                 session_id=session_id,
                 repo_path=repo_path,
-                collection_name=repository.collection_name
+                collection_name=repository.collection_name,
+                budget=budget,
             )
 
             if not task_result["success"]:
@@ -1072,7 +1082,10 @@ async def _run_indexing_task(repository_id: str, session_id: str):
             await db.rollback()
             await reporter.error(_indexing_message(e))
         finally:
+            indexing_repositories.discard(repository_id)
             manager.release_session(session_id)
+            if budget:
+                await budget.settle()
             await save_usage(db)
 
 
@@ -1105,6 +1118,13 @@ async def index_repository_endpoint(
 
     if not manager.claim_session(session_id, current_user["sub"]):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="That session is already in use")
+    if repository_id in indexing_repositories:
+        manager.release_session(session_id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This repository is already being indexed. Reload the page in a minute."
+        )
+    indexing_repositories.add(repository_id)
 
     background_tasks.add_task(
         _run_indexing_task,
@@ -1194,10 +1214,14 @@ async def delete_repository(
         )
 
 
+# The browser checks these first, for a quick answer (frontend/api-client.ts); keep the two in step.
+MAX_UPLOAD_FILES = int(os.getenv("MAX_UPLOAD_FILES", "1000"))
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "25")) * 1024 * 1024
+
+
 @app.post("/upload-folder")
 async def upload_folder(
-    files: List[UploadFile] = File(...),
-    repository_name: str = Form(...),
+    request: Request,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -1216,6 +1240,24 @@ async def upload_folder(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Limit exceeded: Non-admin users are only allowed 1 local repository upload."
             )
+
+    # Read by hand rather than as parameters, so an oversized upload is refused before it is received.
+    too_large = HTTPException(
+        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        detail=f"This folder is too large. The limit is {MAX_UPLOAD_FILES:,} files and {MAX_UPLOAD_BYTES / 1024 ** 2:g} MB."
+    )
+    size = request.headers.get("content-length", "")
+    if not size.isdigit():
+        raise HTTPException(status_code=status.HTTP_411_LENGTH_REQUIRED, detail="Upload size missing")
+    if int(size) > MAX_UPLOAD_BYTES + MAX_UPLOAD_FILES * 1024:   # each file adds up to about 1 KB of headers
+        raise too_large
+    form = await request.form(max_files=MAX_UPLOAD_FILES + 1)
+    files = [f for f in form.getlist("files") if not isinstance(f, str)]
+    repository_name = form.get("repository_name")
+    if not files or not isinstance(repository_name, str) or not repository_name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose a folder and a repository name")
+    if len(files) > MAX_UPLOAD_FILES or sum(f.size or 0 for f in files) > MAX_UPLOAD_BYTES:
+        raise too_large
 
     # Create a permanent directory to store uploaded files. Named by id: the repository name comes from the user.
     repo_id = str(uuid.uuid4())
@@ -1385,7 +1427,7 @@ async def refresh_repository_index(repo_path: Optional[str], collection_name: Op
     if not repo_path or not collection_name:
         return
     try:
-        await asyncio.to_thread(index_repository, repo_path, collection_name)
+        await asyncio.to_thread(index_repository, repo_path, collection_name, budget=RefreshBudget())
     except Exception as e:
         logger.warning(f"Search index refresh failed for {collection_name!r}: {e}")
 
@@ -1432,7 +1474,7 @@ async def _run_generation_task(
                             project.completed_at = datetime.utcnow()
                         else:
                             project.status = ProjectStatus.FAILED
-                            project.error_message = task_result.get("error", "Unknown error occurred during generation")
+                            project.error_message = task_result["user_message"]   # the raw error stays in the run store
                         await db.commit()
 
             elif mode == SessionMode.EDITING:
@@ -1490,7 +1532,10 @@ async def _run_generation_task(
             result = await db.execute(select(Session).where(Session.id == session_id))
             db_session = result.scalar_one_or_none()
             if db_session:
-                db_session.result = {"success": False, "error": str(e)}
+                db_session.result = {
+                    "success": False, "error": str(e),
+                    "user_message": "Something went wrong. Please try again.",
+                }
                 db_session.is_active = False
                 db_session.completed_at = datetime.utcnow()
                 await db.commit()
@@ -1599,7 +1644,7 @@ async def start_generation(
                 # Ensure temp_repos directory exists
                 os.makedirs("./temp_repos", exist_ok=True)
                 try:
-                    repo_path = clone_github_repo(repository.url, local_repo_path)
+                    repo_path = await asyncio.to_thread(clone_github_repo, repository.url, local_repo_path)
                     logger.info(f"Cloned repository to: {repo_path}")
                 except Exception as e:
                     logger.error(f"Failed to clone repository: {e}", exc_info=True)
@@ -1643,7 +1688,7 @@ async def start_generation(
                 from agent.repository.service import clone_github_repo, clone_dir_for
                 local_repo_path = clone_dir_for(repository.id)
                 try:
-                    repo_path = clone_github_repo(repository.url, local_repo_path)
+                    repo_path = await asyncio.to_thread(clone_github_repo, repository.url, local_repo_path)
                 except Exception as e:
                     logger.error(f"Failed to clone repository: {e}", exc_info=True)
                     raise HTTPException(
@@ -1701,6 +1746,10 @@ async def get_session(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Session not found"
         )
+
+    result = session.result
+    if result and result.get("user_message"):
+        result = {**result, "error": result["user_message"]}   # the raw one can name our provider accounts
     
     return {
         "id": session.id,
@@ -1708,7 +1757,7 @@ async def get_session(
         "project_id": session.project_id,
         "repository_id": session.repository_id,
         "messages": session.messages,
-        "result": session.result,
+        "result": result,
         "is_active": session.is_active,
         "created_at": session.created_at.isoformat(),
         "completed_at": session.completed_at.isoformat() if session.completed_at else None
@@ -1924,7 +1973,16 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 # token/cost/latency and agent-run counters registered in agent/observability.py
 # (they share the default registry, so they show up on the same /metrics page).
 # Called after all routes are registered so path templates are captured correctly.
-Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+def require_metrics_key(request: Request) -> None:
+    """In production /metrics (traffic, AI usage, cost) needs `Authorization: Bearer <METRICS_TOKEN>`; it is off without one."""
+    key = os.getenv("METRICS_TOKEN")
+    sent = request.headers.get("authorization", "")
+    if IN_PRODUCTION and not (key and hmac.compare_digest(sent.encode(), f"Bearer {key}".encode())):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
+
+
+Instrumentator().instrument(app).expose(
+    app, endpoint="/metrics", include_in_schema=False, dependencies=[Depends(require_metrics_key)])
 
 
 # =========================

@@ -96,6 +96,14 @@ export const projectsAPI = {
   },
 };
 
+// Not worth sending: never indexed, and left out of downloads (backend/repo_zip.py SKIP_DIRS)
+const SKIP_UPLOAD_DIRS = new Set(['.git', '.venv', 'venv', '__pycache__', 'node_modules', '.next']);
+// Same limits as the backend (MAX_UPLOAD_* in backend/main.py), checked first so a huge folder is refused at once
+const MAX_UPLOAD_FILES = 1000;
+const MAX_UPLOAD_MB = 25;
+
+export class UploadTooLarge extends Error {}   // its message is written for the user
+
 // Repositories API
 export const repositoriesAPI = {
   createRepository: async (data: {
@@ -110,11 +118,17 @@ export const repositoriesAPI = {
 
   uploadFolder: async (files: FileList, repositoryName: string) => {
     const formData = new FormData();
-    
-    // Append all files
-    Array.from(files).forEach(file => {
-      formData.append('files', file);
-    });
+    const wanted = Array.from(files).filter(
+      file => !(file as any).webkitRelativePath.split('/').some((part: string) => SKIP_UPLOAD_DIRS.has(part))
+    );
+    const megabytes = wanted.reduce((sum, file) => sum + file.size, 0) / 1024 ** 2;
+    if (wanted.length > MAX_UPLOAD_FILES || megabytes > MAX_UPLOAD_MB) {
+      throw new UploadTooLarge(
+        `This folder is too large: ${wanted.length.toLocaleString()} files, ${megabytes.toFixed(1)} MB. `
+        + `The limit is ${MAX_UPLOAD_FILES.toLocaleString()} files and ${MAX_UPLOAD_MB} MB.`
+      );
+    }
+    wanted.forEach(file => formData.append('files', file));
     
     formData.append('repository_name', repositoryName);
     

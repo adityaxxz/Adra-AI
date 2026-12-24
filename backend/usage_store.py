@@ -5,18 +5,21 @@ The two providers reset differently:
 - Groq: no fixed reset. What was used drains away steadily, a full day's allowance every 24 hours. Its own errors show
   it: 1,498 tokens over a 200,000 limit asks for a wait of 10m47s, which is exactly 200,000 / 24h.
 """
+import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from agent import usage
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
+from agent.repository.service import RepositoryRefused
 from backend.db_models import ApiUsage
+from backend.guardrails import wait_text
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,13 @@ logger = logging.getLogger(__name__)
 EMBEDDINGS_PER_DAY = int(os.getenv("EMBEDDINGS_PER_DAY", "1000"))
 GROQ_TOKENS_PER_DAY = int(os.getenv("GROQ_TOKENS_PER_DAY", "200000"))
 GROQ_REQUESTS_PER_DAY = int(os.getenv("GROQ_REQUESTS_PER_DAY", "100"))   # until Groq's first reply reports the real one
+
+# Indexing limits, for everyone including admins: they share the one embedding quota. A piece is one chunk of code, and
+# each costs one embedding. Indexing gets 800 of the day's 1,000, so questions (one each) and edits keep working.
+MAX_REPO_PIECES = int(os.getenv("MAX_REPO_PIECES", "500"))
+INDEX_PIECES_PER_USER_PER_DAY = int(os.getenv("INDEX_PIECES_PER_USER_PER_DAY", "500"))
+INDEX_PIECES_PER_DAY = int(os.getenv("INDEX_PIECES_PER_DAY", "800"))
+MAX_REFRESH_PIECES = int(os.getenv("MAX_REFRESH_PIECES", "200"))   # re-indexing the files one edit changed
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 DAY = timedelta(days=1)
@@ -102,3 +112,61 @@ async def quota_status(db, now: Optional[datetime] = None) -> dict:
             "tokens": _refilling(drained([(r.hour, r.tokens) for r in groq], GROQ_TOKENS_PER_DAY, now), GROQ_TOKENS_PER_DAY, now),
         }
     return status
+
+
+_approving = asyncio.Lock()   # two runs must not both be given the last of the day's pieces
+
+
+class IndexBudget:
+    """One indexing run's share of the day's embeddings. Create it on the event loop; the run uses it from its thread."""
+
+    def __init__(self, user_id: str, session_factory):
+        self.user_id, self.session_factory, self.loop = user_id, session_factory, asyncio.get_running_loop()
+        self.approved = self.spent = 0
+
+    def approve(self, total: int, needed: int) -> None:
+        """Set `needed` pieces aside, or raise RepositoryRefused if the repository or the day's use is over a limit."""
+        asyncio.run_coroutine_threadsafe(self._approve(total, needed), self.loop).result()
+
+    async def _approve(self, total: int, needed: int) -> None:
+        if total > MAX_REPO_PIECES:
+            raise RepositoryRefused(
+                f"This repository is too large to index: it has about {total:,} pieces of code, and the limit is {MAX_REPO_PIECES:,}.")
+        async with _approving, self.session_factory() as db:
+            await save_usage(db)
+            now = datetime.now(timezone.utc)
+            day_start, day_end = pacific_day(now)
+            used = dict((await db.execute(
+                select(ApiUsage.name, func.sum(ApiUsage.calls)).group_by(ApiUsage.name)
+                .where(ApiUsage.hour >= day_start, ApiUsage.name.in_(["indexing", f"indexing:{self.user_id}"]))
+            )).all())
+            for name, limit, whose in ((f"indexing:{self.user_id}", INDEX_PIECES_PER_USER_PER_DAY, "your"),
+                                       ("indexing", INDEX_PIECES_PER_DAY, "Adra-AI's")):
+                left = max(0, limit - used.get(name, 0))
+                if needed > left:
+                    raise RepositoryRefused(
+                        f"Indexing this needs about {needed:,} pieces of code, and {whose} limit for today has {left:,} left. "
+                        f"Please try again in {wait_text((day_end - now).total_seconds())}.")
+            self._count(needed)
+            await save_usage(db)
+            self.approved = needed
+
+    async def settle(self) -> None:
+        """Give back what was set aside but not embedded: unchanged pieces, or a run that failed."""
+        if self.approved > self.spent:
+            self._count(self.spent - self.approved)
+            async with self.session_factory() as db:
+                await save_usage(db)
+
+    def _count(self, pieces: int) -> None:
+        for name in ("indexing", f"indexing:{self.user_id}"):
+            usage.count(name, calls=pieces)
+
+
+class RefreshBudget:
+    """For re-indexing after an edit. It uses the part of the day's quota kept back from indexing, so it is only capped."""
+    spent = 0
+
+    def approve(self, total: int, needed: int) -> None:
+        if needed > MAX_REFRESH_PIECES:
+            raise RepositoryRefused(f"{needed} pieces changed, more than the {MAX_REFRESH_PIECES} an edit may re-index")
