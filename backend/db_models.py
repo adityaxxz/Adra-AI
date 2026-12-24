@@ -52,7 +52,8 @@ class Project(Base):
     user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
     name = Column(String, nullable=False)
     description = Column(Text)
-    prompt = Column(Text, nullable=False)  # Original user prompt
+    prompt = Column(Text, nullable=False)  # what it was last built from
+    prompt_edits = Column(Integer, default=0, nullable=False)  # an ordinary user may change the prompt once
     
     # Project files stored as JSON: {file_path: content}
     files = Column(JSON, nullable=False, default=dict)

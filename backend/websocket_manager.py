@@ -20,6 +20,8 @@ class ConnectionManager:
         # A run's messages go only to its starter's connections.
         self.connection_users: Dict[WebSocket, str] = {}
         self.session_owners: Dict[str, str] = {}
+        # What each run in progress last said it was doing, for a page opened (or reloaded) meanwhile
+        self.last_progress: Dict[str, dict] = {}
 
     def claim_session(self, session_id: str, user_id: str) -> bool:
         """Record who started a run. False if someone else's run already uses this id."""
@@ -28,6 +30,7 @@ class ConnectionManager:
     def release_session(self, session_id: str):
         """Forget a finished run's owner."""
         self.session_owners.pop(session_id, None)
+        self.last_progress.pop(session_id, None)
     
     async def connect(self, websocket: WebSocket, session_id: str, user_id: str):
         """Register an accepted WebSocket connection. `user_id` must come from a verified token."""
@@ -48,6 +51,8 @@ class ConnectionManager:
             "session_id": session_id,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }, websocket)
+        if session_id in self.last_progress and self.session_owners.get(session_id) == user_id:
+            await self.send_personal_message(self.last_progress[session_id], websocket)
     
     def disconnect(self, websocket: WebSocket, session_id: str):
         """Remove a WebSocket connection."""
@@ -106,6 +111,8 @@ class ConnectionManager:
         if progress is not None:
             update["progress"] = progress
         
+        if step == "progress" and session_id in self.session_owners:
+            self.last_progress[session_id] = update
         await self.broadcast_to_session(session_id, update)
     
     async def broadcast_error(self, session_id: str, error: str):

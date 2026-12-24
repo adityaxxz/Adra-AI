@@ -19,7 +19,7 @@ import os
 import re
 import uuid
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from slowapi.errors import RateLimitExceeded
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -162,6 +162,7 @@ async def lifespan(app: FastAPI):
         await conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS files JSON;"))
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;"))
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS repository_id VARCHAR;"))
+        await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS prompt_edits INTEGER DEFAULT 0 NOT NULL;"))
         await conn.execute(text("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS prompt_versions JSON;"))
         await conn.execute(SEPARATE_CLONE_FOLDERS)
     await fail_orphaned_runs()
@@ -553,7 +554,28 @@ async def get_project(
         "started_at": project.started_at.isoformat() if project.started_at else None,
         "completed_at": project.completed_at.isoformat() if project.completed_at else None,
         "repository_id": await _live_project_repo_id(db, project, current_user["sub"]),
+        "can_edit_prompt": _may_edit_prompt(project, current_user),
     }
+
+
+def _may_edit_prompt(project: Project, current_user: dict) -> bool:
+    return project.prompt_edits < 1 or current_user.get("email", "").lower() in ADMIN_EMAILS
+
+
+async def _claim_build(db: AsyncSession, project_id: str, prompt: str, current_user: dict) -> None:
+    """Mark a project as being built from `prompt`, saving the prompt if it was edited. The caller commits, so nothing
+    changes (and no edit is used up) unless the build really starts."""
+    project = (await db.execute(select(Project).where(Project.id == project_id).with_for_update())).scalar_one()
+    if project.status == ProjectStatus.IN_PROGRESS:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This project is already being built.")
+    if prompt.strip() != project.prompt.strip():
+        if not _may_edit_prompt(project, current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The prompt of this project can no longer be changed.")
+        project.prompt = prompt
+        project.prompt_edits += 1
+    project.status = ProjectStatus.IN_PROGRESS
+    project.error_message = None
+    project.started_at = datetime.now(timezone.utc)
 
 
 async def _live_project_repo_id(db: AsyncSession, project: Project, user_id: str) -> Optional[str]:
@@ -1493,7 +1515,7 @@ async def _run_generation_task(
                             project.files = task_result["files"]
                             project.status = ProjectStatus.COMPLETED
                             project.integration_fixes = task_result.get("integration_fixes", 0)
-                            project.completed_at = datetime.utcnow()
+                            project.completed_at = datetime.now(timezone.utc)
                         else:
                             project.status = ProjectStatus.FAILED
                             project.error_message = task_result["user_message"]   # the raw error stays in the run store
@@ -1596,6 +1618,9 @@ async def start_generation(
         )).scalar_one_or_none():
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{model.__name__} not found")
 
+    if request.mode == SessionMode.GENERATION and request.project_id:
+        await _claim_build(db, request.project_id, request.prompt, current_user)
+
     # Use provided session_id or generate a new one
     session_id = request.session_id if request.session_id else str(uuid.uuid4())
 
@@ -1624,20 +1649,7 @@ async def start_generation(
     collection_name = None
 
     # Resolve inputs based on mode
-    if request.mode == SessionMode.GENERATION:
-        # Update project status
-        if request.project_id:
-            result = await db.execute(
-                select(Project).where(Project.id == request.project_id)
-            )
-            project = result.scalar_one_or_none()
-            if project:
-                project.status = ProjectStatus.IN_PROGRESS
-                project.error_message = None
-                project.started_at = datetime.utcnow()
-                await db.commit()
-
-    elif request.mode == SessionMode.EDITING:
+    if request.mode == SessionMode.EDITING:
         if not request.repository_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

@@ -6,10 +6,12 @@ import Link from 'next/link';
 import { repositoriesAPI, generationAPI, projectsAPI, feedbackAPI, editsAPI } from '../../../api-client';
 import { downloadRepository } from '../../../lib/downloads';
 import { toast } from '../../../lib/toast';
+import { clearFirstMessage, firstMessageFor } from '../../../lib/firstMessage';
 import { userErrorMessage } from '../../../lib/apiError';
 import { DeleteDialog } from '../../../components/DeleteDialog';
 import { useWebSocket } from '../../../websocket-hook';
 import { fileFinder } from '../../../lib/markdown';
+import { ChatInput, type Mode } from '../../../components/ChatInput';
 import { FilePanel } from '../../../components/FilePanel';
 import { Sidebar } from '../../../components/Sidebar';
 import { IndexingBanner, type IndexStage } from '../../../components/IndexingBanner';
@@ -50,7 +52,6 @@ interface Repository {
 interface Project { id: string; name: string; status: string; }
 interface Repo { id: string; name: string; is_indexed: boolean; provider: string; }
 
-type Mode = 'ask' | 'editor';
 
 /** The run whose reply this page is waiting for, and the chat that reply belongs in. */
 interface ChatRun { id: string; mode: Mode; prompt: string; chat: ChatSession; askedAt: number; resumed: boolean; }
@@ -72,23 +73,6 @@ function suggestionsFor(files: Record<string, string | null>): Record<Mode, stri
     editor: [main && `Add error handling to ${main}`, main && `Add comments to ${main}`, hasReadme ? 'Update the README' : 'Add a README']
       .filter(Boolean) as string[],
   };
-}
-
-// ----- Icons -----
-function SendIcon({ spinning }: { spinning?: boolean }) {
-  if (spinning) {
-    return (
-      <svg className="w-5 h-5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-    </svg>
-  );
 }
 
 // ----- Main Page (inner) -----
@@ -179,6 +163,7 @@ function RepositoryPageInner() {
     (async () => {
       let chat: ChatSession | null = null;
       try {
+        if (firstMessageFor(repositoryId)) { if (current) { showChat(createNewSession()); setChatLoaded(true); } return; }
         const lastId = getActiveSessionId(repositoryId);
         for (const id of [searchParams.get('session'), lastId]) {
           if (id && !chat) chat = await getChat(repositoryId, id);
@@ -196,6 +181,17 @@ function RepositoryPageInner() {
     })();
     return () => { current = false; };
   }, [repositoryId]);
+
+  // A message typed on the project's page waits in the box until the code is indexed, then goes by itself, in a new chat.
+  useEffect(() => {
+    const first = firstMessageFor(repositoryId);
+    if (!first || !chatLoaded || !repository) return;
+    setMode(first.mode);
+    if (!repository.is_indexed || isIndexing) { setInput(first.text); return; }
+    clearFirstMessage();
+    setInput('');
+    submitPrompt(first.text, first.mode);
+  }, [repository, chatLoaded, isIndexing]);
 
   // Follow changes made to the open chat elsewhere: another tab, or another browser signed in to this account.
   useEffect(() => onChatsChanged(async change => {
@@ -467,13 +463,6 @@ function RepositoryPageInner() {
   }, [currentSession.id, currentSession.messages, isProcessing, loading, chatLoaded]);
 
   // Auto-resize textarea
-  const autoResize = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 160) + 'px';
-  }, []);
-
   // ---- Data loaders ----
   const loadRepository = async () => {
     try {
@@ -654,12 +643,10 @@ function RepositoryPageInner() {
     }
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const handleSubmit = async () => {
     if (!input.trim() || !repository || isProcessing) return;
     const userText = input.trim();
     setInput('');
-    if (textareaRef.current) textareaRef.current.style.height = 'auto';
     await submitPrompt(userText, mode);
   };
 
@@ -703,13 +690,6 @@ function RepositoryPageInner() {
     } catch (e: any) {
       // The API explains refusals the user can act on (rate limit, request too long); show those as they are.
       addFailureMessage(userErrorMessage(e, 'Something went wrong. Please try again.'), run);
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
     }
   };
 
@@ -879,7 +859,7 @@ function RepositoryPageInner() {
                 <p className="text-sm max-w-sm" style={{ color: 'var(--text-secondary)' }}>
                   {!isReady
                     ? isIndexing
-                      ? 'Repository is being indexed. You can chat once indexing is complete.'
+                      ? input ? 'Reading the code first. Your message is sent as soon as that is done.' : 'Repository is being indexed. You can chat once indexing is complete.'
                       : 'You can chat once the repository is indexed.'
                     : mode === 'ask'
                     ? 'Ask me anything about this codebase — architecture, functions, patterns, or how to make changes.'
@@ -934,76 +914,17 @@ function RepositoryPageInner() {
           <div
             className="shrink-0 px-6 pb-5 pt-2"
           >
-            <form onSubmit={handleSubmit} className="chat-column">
-              <div
-                className="flex items-center gap-3 rounded-2xl px-4 py-3 transition-all"
-                style={{
-                  background: 'var(--bg-elevated)',
-                  border: `1px solid ${isProcessing ? 'var(--border-hover)' : 'var(--border)'}`,
-                }}
-              >
-                {/* Mode selector inside the chat box on the left */}
-                {isReady && (
-                  <div
-                    className="flex rounded-xl p-0.5 gap-0.5 shrink-0"
-                    style={{ background: 'var(--bg-hover)', border: '1px solid var(--border)' }}
-                  >
-                    {(['ask', 'editor'] as Mode[]).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setMode(m)}
-                        id={`mode-${m}`}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all"
-                        style={{
-                          background: mode === m ? 'var(--accent-solid)' : 'transparent',
-                          color: mode === m ? 'var(--on-accent)' : 'var(--text-muted)',
-                        }}
-                      >
-                        {m === 'ask' ? 'Ask' : 'Edit'}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <textarea
-                  ref={textareaRef}
-                  value={input}
-                  onChange={(e) => { setInput(e.target.value); autoResize(); }}
-                  onKeyDown={handleKeyDown}
-                  placeholder={
-                    !isReady
-                      ? 'Repository is not indexed yet…'
-                      : mode === 'ask'
-                      ? 'Ask about your codebase… (Enter to send, Shift+Enter for newline)'
-                      : 'Describe changes to make… (Enter to send)'
-                  }
-                  rows={1}
-                  disabled={isProcessing || !isReady}
-                  className="flex-1 bg-transparent text-sm outline-none resize-none py-0.5 leading-relaxed"
-                  style={{
-                    color: isReady ? 'var(--text-primary)' : 'var(--text-muted)',
-                    maxHeight: 160,
-                    minHeight: '1.5rem',
-                  }}
-                  id="chat-input"
-                />
-                <button
-                  type="submit"
-                  disabled={isProcessing || !input.trim() || !isReady}
-                  className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center transition-all"
-                  style={{
-                    background: (isProcessing || !input.trim() || !isReady) ? 'var(--bg-active)' : 'var(--accent-solid)',
-                    color: (isProcessing || !input.trim() || !isReady) ? 'var(--text-muted)' : 'var(--on-accent)',
-                  }}
-                  id="send-btn"
-                >
-                  <SendIcon spinning={isProcessing} />
-                </button>
-              </div>
-              {/* <p className="text-xs text-center mt-2.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {mode === 'ask' ? 'AI answers are based on indexed code context' : 'AI will edit files across your codebase'}
-              </p> */}
-            </form>
+            <ChatInput
+              inputRef={textareaRef} value={input} onChange={setInput} mode={mode} onMode={isReady ? setMode : undefined} onSend={handleSubmit}
+              disabled={isProcessing || !isReady} busy={isProcessing}
+              placeholder={
+                !isReady
+                  ? 'Repository is not indexed yet…'
+                  : mode === 'ask'
+                  ? 'Ask about your codebase… (Enter to send, Shift+Enter for newline)'
+                  : 'Describe changes to make… (Enter to send)'
+              }
+            />
           </div>
         </div>
 

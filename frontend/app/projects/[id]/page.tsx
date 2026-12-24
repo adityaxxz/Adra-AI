@@ -3,13 +3,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
-import { projectsAPI, generationAPI, repositoriesAPI } from '../../../api-client';
+import { accountAPI, projectsAPI, generationAPI, repositoriesAPI } from '../../../api-client';
 import { downloadProject } from '../../../lib/downloads';
+import { leaveFirstMessage } from '../../../lib/firstMessage';
 import { toast } from '../../../lib/toast';
 import { userErrorMessage } from '../../../lib/apiError';
 import { DeleteDialog } from '../../../components/DeleteDialog';
 import { useWebSocket } from '../../../websocket-hook';
-import { ProjectDirectoryViewer } from '../../../components/ProjectDirectoryViewer';
+import { BuildLog, BuiltFiles, NOTHING_YET, duration, nextSteps, type BuildSteps } from '../../../components/BuildLog';
+import { ChatInput, type Mode } from '../../../components/ChatInput';
+import { AIAvatar } from '../../../components/ChatMessage';
+import { FilePanel } from '../../../components/FilePanel';
+import { ProjectPrompt } from '../../../components/ProjectPrompt';
 import { Sidebar } from '../../../components/Sidebar';
 
 interface Project {
@@ -26,14 +31,7 @@ interface Project {
   started_at: string | null;
   completed_at: string | null;
   repository_id: string | null;
-}
-
-/** How long a generation run took: "30s", or "1m 3s" once it passes a minute. */
-function formatDuration(startIso: string, endIso: string): string | null {
-  const secs = Math.round((Date.parse(endIso) - Date.parse(startIso)) / 1000);
-  if (!Number.isFinite(secs) || secs < 0) return null;
-  const m = Math.floor(secs / 60);
-  return m ? `${m}m ${secs % 60}s` : `${secs}s`;
+  can_edit_prompt: boolean;
 }
 
 export default function ProjectPage() {
@@ -43,23 +41,28 @@ export default function ProjectPage() {
 
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);   // why the last build could not start
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [selectedFileContent, setSelectedFileContent] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [openingAsRepo, setOpeningAsRepo] = useState(false);
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
+  const [openFile, setOpenFile] = useState<string | null>(null);   // in the file panel; null shows the list
+  const [message, setMessage] = useState('');
+  const [mode, setMode] = useState<Mode>('ask');
+  const [sending, setSending] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [userName, setUserName] = useState<string>();
+  const [deleting, setDeleting] = useState<{ lastProject: boolean } | null>(null);
   const [sidebarProjects, setSidebarProjects] = useState<any[]>([]);
   const [sidebarRepos, setSidebarRepos] = useState<any[]>([]);
 
   // WebSocket connection for real-time progress
-  const { isConnected, latestMessage, error, clearError } = useWebSocket(sessionId || '');
+  const { latestMessage } = useWebSocket(sessionId || '');
 
   useEffect(() => {
     loadProject();
     loadSidebarData();
+    try { setUserName(JSON.parse(localStorage.getItem('user') || '{}').name); } catch {}
   }, [projectId]);
 
   const loadSidebarData = async () => {
@@ -76,14 +79,12 @@ export default function ProjectPage() {
   // Auto-refresh project data when generation completes via WebSocket
   useEffect(() => {
     if (latestMessage && (latestMessage.type === 'complete' || latestMessage.step === 'complete')) {
-      console.log('Generation completed, refreshing project data...');
       loadProject();
       loadSidebarData();   // the sidebar's status badge would otherwise stay "pending"
-      setIsGenerating(false);
     }
   }, [latestMessage]);
 
-  // Arriving from "Create Project" (?start=1): start generating once. The flag is dropped from the URL first, so a
+  // Arriving from the dashboard's box (?start=1): start generating once. The flag is dropped from the URL first, so a
   // reload never starts a second run; a project that isn't pending (already started) is left alone.
   const autoStarted = useRef(false);
   useEffect(() => {
@@ -91,19 +92,15 @@ export default function ProjectPage() {
     if (new URLSearchParams(window.location.search).get('start') !== '1') return;
     autoStarted.current = true;
     router.replace(`/projects/${projectId}`);
-    if (project.status === 'pending') handleStartGeneration();
+    if (project.status === 'pending') build(project.prompt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project]);
 
-  // The run's status lines, in order. useWebSocket keeps only the latest frame (the repository chat relies on that),
-  // so collect the agents' `progress` lines here; other frames (step counters, agent updates) don't clear the list.
-  const [progressSteps, setProgressSteps] = useState<string[]>([]);
+  // What the run has done so far. Other frames (step counters, agent updates) don't change it.
+  const [steps, setSteps] = useState<BuildSteps>(NOTHING_YET);
   useEffect(() => {
-    const m = latestMessage;
-    if (m?.type === 'progress' && m.step === 'progress' && m.message) {
-      const text = String(m.message);
-      setProgressSteps(prev => (prev[prev.length - 1] === text ? prev : [...prev, text]));
-    }
+    const line = latestMessage?.type === 'progress' && latestMessage.step === 'progress' ? latestMessage.message : undefined;
+    if (line) setSteps(prev => nextSteps(prev, line));
   }, [latestMessage]);
 
   // Safety net for a missed WebSocket "complete" (dropped connection, or a reload just as the run ends): while the
@@ -115,7 +112,6 @@ export default function ProjectPage() {
         const data = await projectsAPI.getProject(projectId);
         if (data.status !== 'in_progress') {
           setProject(data);
-          setIsGenerating(false);
           loadSidebarData();
         }
       } catch {}
@@ -128,10 +124,8 @@ export default function ProjectPage() {
       const data = await projectsAPI.getProject(projectId);
       setProject(data);
 
-      // If project is in progress, set generating state and try to connect to session
+      // While it is being built, connect to the run
       if (data.status === 'in_progress') {
-        setIsGenerating(true);
-        // Try to get recent session for this project
         try {
           const sessions = await generationAPI.listSessions(10);
           const projectSession = sessions.find((s: any) => s.project_id === projectId);
@@ -151,54 +145,51 @@ export default function ProjectPage() {
     }
   };
 
-  const handleStartGeneration = async () => {
-    if (!project) return;
-
+  /** Start building from `prompt`. False if it was refused; the page then says why. */
+  const build = async (prompt: string): Promise<boolean> => {
+    if (!project || starting) return false;
+    setStarting(true);
+    setStartError(null);
+    setSteps(NOTHING_YET);
     try {
-      setIsGenerating(true);
-      setProgressSteps([]);   // a new run starts a new list
-      setProject(prev => prev ? { ...prev, error_message: null } : prev);
-
       // Pre-generate session ID to allow WebSocket connection before generation begins
-      const newSessionId = `generation-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const newSessionId = `generation-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
       setSessionId(newSessionId);
-
-      // Wait briefly for WebSocket connection to establish
-      await new Promise(r => setTimeout(r, 500));
-
+      await new Promise(r => setTimeout(r, 500));   // for the WebSocket to connect
       await generationAPI.startGeneration({
-        prompt: project.prompt,
-        mode: 'generation',
-        project_id: project.id,
-        recursion_limit: 100,
-        session_id: newSessionId
+        prompt, mode: 'generation', project_id: project.id, recursion_limit: 100, session_id: newSessionId,
       });
-
-      // Refresh project data to display the newly generated files
       await loadProject();
-      setIsGenerating(false);
-    } catch (error: any) {
+      loadSidebarData();
+      return true;
+    } catch (error) {
       console.error('Failed to start generation:', error);
-      setIsGenerating(false);
+      setStartError(userErrorMessage(error, 'The build could not start. Please try again.'));
+      return false;
+    } finally {
+      setStarting(false);
     }
   };
 
-  const handleDelete = () => {
-    setDeleteConfirmOpen(true);
+  const askToDelete = async () => {
+    // Someone who can't create another project should know that before deleting this one
+    const limits = await accountAPI.getLimits().catch(() => null);
+    setDeleting({ lastProject: limits?.can_create_project === false });
   };
 
-  // Copies the project into a repository and opens it there; the repo page starts indexing by itself.
-  const handleOpenAsRepository = async () => {
-    if (!project || openingAsRepo) return;
-    setOpeningAsRepo(true);
+  // Asking about or changing the code happens in the repository chat: copy the project into a repository (once), and leave
+  // the message there. That page indexes the code first, then sends it.
+  const continueInChat = async () => {
+    if (!project || sending) return;
+    setSending(true);
     try {
       const { repository_id } = await projectsAPI.openAsRepository(project.id);
-      setProject({ ...project, repository_id });
+      leaveFirstMessage({ repositoryId: repository_id, text: message.trim(), mode });
       router.push(`/repositories/${repository_id}`);
-    } catch (error: any) {
+    } catch (error) {
       console.error(error);
-      toast(userErrorMessage(error, 'Failed to open the project as a repository.'));
-      setOpeningAsRepo(false);
+      toast(userErrorMessage(error, 'Could not open the chat. Please try again.'));
+      setSending(false);
     }
   };
 
@@ -212,26 +203,12 @@ export default function ProjectPage() {
   const confirmDeleteAction = async () => {
     if (!project) return;
     try {
-      console.log('Deleting project:', project.id);
       await projectsAPI.deleteProject(project.id);
-      console.log('Project deleted successfully');
       router.push('/dashboard');
     } catch (error: any) {
       console.error('Failed to delete project:', error);
       toast(userErrorMessage(error, 'Failed to delete project. Please try again.'));
-      setDeleteConfirmOpen(false);
-    }
-  };
-
-  const handleCopyToClipboard = async () => {
-    if (!selectedFileContent) return;
-
-    try {
-      await navigator.clipboard.writeText(selectedFileContent);
-      toast('File copied', 'success');
-    } catch (error) {
-      console.error('Failed to copy to clipboard:', error);
-      toast('Failed to copy to clipboard. Please try again.');
+      setDeleting(null);
     }
   };
 
@@ -257,287 +234,115 @@ export default function ProjectPage() {
     );
   }
 
-  return (
-    <div className="min-h-screen flex" style={{ background: 'var(--bg-base)' }}>
-      {/* Shared Sidebar */}
-      <Sidebar
-        projects={sidebarProjects}
-        repositories={sidebarRepos}
-      />
+  const files = project.files ?? {};
+  const fileCount = Object.keys(files).length;
+  const building = starting || project.status === 'in_progress';
+  const error = building ? null : startError ?? (project.status === 'failed' ? project.error_message ?? 'The build failed. Please try again.' : null);
+  const seconds = (Date.parse(project.completed_at ?? '') - Date.parse(project.started_at ?? '')) / 1000;
+  const built = project.status === 'completed' && fileCount > 0;
+  const canChat = built && !building && !sending;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-auto" style={{ marginLeft: '260px' }}>
-        {/* Header */}
-        <header
-          className="sticky top-0 z-30 flex items-center gap-4 px-6 py-4 border-b"
-          style={{ background: 'var(--nav-bg)', backdropFilter: 'blur(16px)', borderColor: 'var(--border)' }}
-        >
-          <Link href="/dashboard" className="btn-ghost p-2 rounded-lg" style={{ color: 'var(--text-muted)' }}>
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-            </svg>
-          </Link>
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-            style={{ background: 'var(--accent-light)', border: '1px solid var(--border-hover)', color: 'var(--accent)' }}
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+  return (
+    <div className="flex h-screen overflow-hidden" style={{ background: 'var(--bg-base)' }}>
+      <Sidebar projects={sidebarProjects} repositories={sidebarRepos} />
+
+      <main className="flex-1 min-w-0 flex flex-col overflow-hidden" style={{ marginLeft: '260px' }}>
+        <header className="shrink-0 flex items-center gap-2 px-6 py-3.5 border-b border-line">
+          <div className="flex-1 min-w-0 mr-2">
+            <h1 className="text-base font-semibold text-fg truncate" title={project.name}>{project.name}</h1>
+            <p className="text-xs text-fg-secondary">Project created {new Date(project.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+          </div>
+          {fileCount > 0 && (
+            <>
+              <button onClick={() => setShowFiles(open => !open)} aria-expanded={showFiles} className={`btn-soft ${showFiles ? 'is-on' : ''}`}>Files</button>
+              <button onClick={handleDownload} disabled={downloading} className="btn-soft" title="Download the files as a ZIP" id="download-project-btn">
+                {downloading ? 'Zipping…' : 'Download'}
+              </button>
+            </>
+          )}
+          <button onClick={askToDelete} className="btn-danger !rounded-lg p-2" title="Delete project" aria-label="Delete project">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
             </svg>
-          </div>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-sm font-semibold text-fg truncate">{project.name}</h1>
-            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Project</p>
-          </div>
-          {/* <div className="flex items-center gap-2">
-            <span className={`badge text-[10px] ${project.status === 'completed' ? 'badge-green' :
-                project.status === 'in_progress' ? 'badge-blue' :
-                  project.status === 'failed' ? 'badge-red' : 'badge-zinc'
-              }`}>{project.status === 'in_progress' ? 'running' : project.status}</span>
-          </div> */}
+          </button>
         </header>
 
-        <div className="px-8 py-8 max-w-4xl mx-auto w-full">
-          {/* Project Info Card */}
-          <div className="card p-7 mb-7" style={{ background: 'var(--bg-surface)' }}>
-            <div className="flex items-start justify-between mb-5">
-              <div className="flex items-center gap-4">
-                <div
-                  className="w-12 h-12 rounded-xl flex items-center justify-center"
-                  style={{ background: 'var(--accent-light)', border: '1px solid var(--border-hover)', color: 'var(--accent)' }}
-                >
-                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-                  </svg>
-                </div>
-              </div>
-              <div className="flex gap-2">
-                {(project.status === 'pending' || project.status === 'failed') && (
-                  <button onClick={handleStartGeneration} disabled={isGenerating} className="btn-primary text-sm">
-                    {isGenerating ? 'Starting…' : project.status === 'failed' ? 'Regenerate' : 'Start Generation'}
-                  </button>
-                )}
-                {project.status === 'completed' && project.files && Object.keys(project.files).length > 0 && (
-                  project.repository_id ? (
-                    <Link
-                      href={`/repositories/${project.repository_id}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border transition-all duration-200 bg-[var(--success-bg)] border-[var(--success-border)] text-success hover:border-[var(--success)]"
-                      title="Open the repository made from this project"
-                      id="open-as-repo-btn"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                      </svg>
-                      Added as repository
-                    </Link>
-                  ) : (
-                    <button
-                      onClick={handleOpenAsRepository}
-                      disabled={openingAsRepo}
-                      className="btn-primary text-sm disabled:opacity-60 disabled:cursor-wait"
-                      title="Copy this project into a repository you can ask about and edit"
-                      id="open-as-repo-btn"
-                    >
-                      {openingAsRepo ? 'Opening…' : 'Open as Repository'}
-                    </button>
-                  )
-                )}
-                <button
-                  onClick={handleDelete}
-                  className="btn-secondary text-sm"
-                  style={{ color: 'var(--danger)', borderColor: 'var(--danger-border)' }}
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-
-            {project.description && (
-              <p className="text-sm leading-relaxed mb-5" style={{ color: 'var(--text-secondary)' }}>
-                {project.description}
-              </p>
-            )}
-
-            <div
-              className="rounded-xl p-5 mb-5"
-              style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}
-            >
-              <h3 className="text-xs font-semibold mb-2 flex items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
-                <svg className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                </svg>
-                Original Prompt
-              </h3>
-              <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>{project.prompt}</p>
-            </div>
-
-            {project.error_message && (
-              <div className="rounded-xl p-5 mb-5" style={{ background: 'var(--danger-bg)', border: '1px solid var(--danger-border)' }}>
-                <h3 className="text-xs font-semibold text-danger mb-2">Error</h3>
-                <p className="text-sm leading-relaxed text-danger">{project.error_message}</p>
-              </div>
-            )}
-
-            {project.status === 'completed' && project.integration_fixes > 0 && (
-              <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--success)' }}>
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                {project.integration_fixes} integration fixes applied
-              </div>
-            )}
-          </div>
-
-          {/* Generation Progress */}
-          {(isGenerating || project.status === 'in_progress') && (
-            <div
-              className="card p-6 mb-7"
-              style={{ background: 'var(--accent-light)', borderColor: 'var(--accent-light)' }}
-            >
-              <h2 className="text-sm font-semibold mb-4 flex items-center gap-2" style={{ color: 'var(--accent)' }}>
-                Generating your project…
-              </h2>
-              <div className="rounded-lg p-4 text-xs space-y-2" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
-                {progressSteps.length === 0 ? (
-                  <p style={{ color: 'var(--text-secondary)' }}>Starting…</p>
-                ) : (
-                  progressSteps.map((text, i) => {
-                    const current = i === progressSteps.length - 1;
-                    return (
-                      <div key={i} className="flex items-center gap-2" style={{ color: current ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
-                        {current ? (
-                          <div className="w-3 h-3 rounded-full border-2 border-t-indigo-400 border-indigo-400/20 animate-spin shrink-0" />
-                        ) : (
-                          <span className="w-3 text-center shrink-0" style={{ color: 'var(--success)' }}>✓</span>
-                        )}
-                        <span>{text}</span>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Project Directory */}
-          {project.status === 'completed' && project.files && Object.keys(project.files).length > 0 && (
-            <div className="card mb-7" style={{ background: 'var(--bg-surface)' }}>
-              <div
-                className="flex items-center justify-between px-6 py-4 border-b"
-                style={{ borderColor: 'var(--border)' }}
-              >
-                <h2 className="text-sm font-semibold text-fg flex items-center gap-2">
-                  <svg className="w-4 h-4" style={{ color: 'var(--accent)' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-                  </svg>
-                  Project Files
-                  <span className="badge badge-zinc">{Object.keys(project.files).length}</span>
-                </h2>
-                <button
-                  onClick={handleDownload}
-                  disabled={downloading}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all duration-200 bg-accent-soft border-[var(--border-hover)] hover:border-accent text-accent disabled:opacity-60 disabled:cursor-wait"
-                  title="Download the project files as a ZIP"
-                  id="download-project-btn"
-                >
-                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
-                  </svg>
-                  {downloading ? 'Zipping…' : 'Download ZIP'}
-                </button>
-              </div>
-              <div className="p-4 max-h-80 overflow-auto">
-                <ProjectDirectoryViewer
-                  files={project.files}
-                  onFileClick={(filePath, content) => {
-                    setSelectedFile(filePath);
-                    setSelectedFileContent(content);
-                  }}
+        <div className="relative flex-1 min-h-0 flex">
+          <div className="flex-1 min-w-0 flex flex-col">
+            <div className="flex-1 overflow-y-auto px-6 py-8">
+              <div className="chat-column flex flex-col gap-8">
+                <ProjectPrompt
+                  prompt={project.prompt}
+                  userName={userName}
+                  fileCount={fileCount}
+                  hasChatCopy={!!project.repository_id}
+                  onRebuild={project.can_edit_prompt && !building ? build : undefined}
+                  onDownload={handleDownload}
                 />
-              </div>
-            </div>
-          )}
 
-          {/* Selected File viewer — modal overlay */}
-          {selectedFile && (
-            <div className="modal-overlay" onClick={() => { setSelectedFile(null); setSelectedFileContent(null); setCopied(false); }}>
-              <div
-                className="w-full max-w-3xl rounded-2xl overflow-hidden animate-scale-in"
-                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}
-                onClick={e => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between px-5 py-4 border-b shrink-0" style={{ borderColor: 'var(--border)' }}>
-                  <span className="text-sm font-mono font-semibold truncate" style={{ color: 'var(--accent)' }}>{selectedFile}</span>
-                  <div className="flex items-center gap-2 shrink-0 ml-3">
-                    <button
-                      onClick={async () => {
-                        if (selectedFileContent) {
-                          await navigator.clipboard.writeText(selectedFileContent);
-                          setCopied(true);
-                          setTimeout(() => setCopied(false), 2000);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all duration-200 bg-accent-soft border-[var(--border-hover)] hover:border-accent text-accent"
-                    >
-                      {copied ? (
-                        <>
-                          <svg className="w-3.5 h-3.5 animate-scale-in" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                          </svg>
-                          Copied!
-                        </>
-                      ) : (
-                        <>
-                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                          </svg>
-                          Copy
-                        </>
-                      )}
-                    </button>
-                    <button
-                      onClick={() => { setSelectedFile(null); setSelectedFileContent(null); setCopied(false); }}
-                      className="btn-ghost p-2 rounded-lg"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
+                <div className="flex gap-3">
+                  <AIAvatar />
+                  <div className="flex-1 min-w-0 pt-0.5">
+                    {building ? <BuildLog steps={steps} startedAt={starting ? null : project.started_at} /> : (
+                      <>
+                        {error && (
+                          <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                            <p className="text-sm leading-relaxed text-danger">{error}</p>
+                            {project.status !== 'completed' && <button onClick={() => build(project.prompt)} className="btn-secondary !px-4 !py-1.5">Try again</button>}
+                          </div>
+                        )}
+                        {built ? (
+                          <p className={`text-sm leading-relaxed text-fg ${error ? 'mt-3' : ''}`}>
+                            Built {plural(fileCount, 'file')}{seconds >= 0 && ` in ${duration(seconds)}`}.
+                            {project.integration_fixes > 0 && ` The final check fixed ${plural(project.integration_fixes, 'problem')}.`}
+                          </p>
+                        ) : fileCount > 0 ? (
+                          <p className="mt-3 text-sm leading-relaxed text-fg-secondary">The files from your last successful build are still here.</p>
+                        ) : !error && (
+                          <div className="flex flex-wrap items-center gap-4">
+                            <p className="text-sm text-fg">{project.status === 'completed' ? 'The build finished without writing any files.' : 'This isn’t built yet.'}</p>
+                            <button onClick={() => build(project.prompt)} className="btn-primary !px-4 !py-2">Build it</button>
+                          </div>
+                        )}
+                        {fileCount > 0 && (
+                          <BuiltFiles files={files} openFile={showFiles ? openFile : null} onOpen={path => { setOpenFile(path); setShowFiles(true); }} />
+                        )}
+                        {built && project.repository_id && (
+                          <p className="mt-5 text-sm leading-relaxed text-fg-secondary">
+                            You have a chat about this project, with its own copy of the files.{' '}
+                            <Link href={`/repositories/${project.repository_id}`} className="font-medium text-accent hover:underline">Open the chat</Link>
+                          </p>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
-                <div className="flex-1 overflow-auto p-5">
-                  <pre className="text-xs leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-primary)', fontFamily: 'monospace' }}>
-                    {selectedFileContent || '(Binary file)'}
-                  </pre>
-                </div>
               </div>
             </div>
-          )}
 
-          {/* Metadata */}
-          <div className="mt-6 flex items-center gap-6 text-xs" style={{ color: 'var(--text-muted)' }}>
-            <span>Created: {new Date(project.created_at).toLocaleDateString()}</span>
-            {project.status === 'completed' && project.started_at && project.completed_at &&
-              formatDuration(project.started_at, project.completed_at) && (
-                <span>Completed: {formatDuration(project.started_at, project.completed_at)}</span>
-              )}
+            <div className="shrink-0 px-6 pb-5 pt-2">
+              <ChatInput
+                inputRef={inputRef} value={message} onChange={setMessage} mode={mode} onMode={built ? setMode : undefined} onSend={continueInChat}
+                disabled={!canChat} busy={sending}
+                placeholder={!built || building ? 'You can ask about it and change it once it is built'
+                  : mode === 'ask' ? 'Ask how it works…' : 'Describe a change…'}
+              />
+            </div>
           </div>
 
-          {/* ---- GitHub-like Delete Confirmation Modal ---- */}
-          {deleteConfirmOpen && (
-            <DeleteDialog title="Delete project" onDelete={confirmDeleteAction} onClose={() => setDeleteConfirmOpen(false)}>
-              This deletes the project and all its generated files.
-            </DeleteDialog>
+          {showFiles && fileCount > 0 && (
+            <FilePanel files={files} openFile={openFile} onOpenFile={setOpenFile} onClose={() => { setShowFiles(false); setOpenFile(null); }} />
           )}
         </div>
-      </div>
+      </main>
+
+      {deleting && (
+        <DeleteDialog title={`Delete ${project.name}`} onDelete={confirmDeleteAction} onClose={() => setDeleting(null)}>
+          This deletes the project and all its generated files.{deleting.lastProject && ' You will not be able to create another one.'}
+        </DeleteDialog>
+      )}
     </div>
   );
 }

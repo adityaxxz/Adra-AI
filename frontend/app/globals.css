@@ -495,6 +495,23 @@ h1, h2, h3 {
   li:last-child > .recent-chat { border-bottom: 0; }
   .recent-chat:hover, .recent-chat:focus-visible { background: var(--bg-hover); outline: none; }
 
+  /* ---- A project's build: the list grows while it runs, then becomes the way into the files ---- */
+  .build-list { @apply mt-3; border-top: 1px solid var(--border); }
+  .build-row { @apply flex items-center gap-3 w-full px-3 py-2.5 text-sm; color: var(--text-primary); border-bottom: 1px solid var(--border); }
+  .build-list > .build-row { animation: buildRow 0.3s ease-out; }
+  .build-mark { @apply w-4 h-4 shrink-0 flex items-center justify-center; color: var(--accent); }
+  .build-mark[data-state='current'] { border-radius: 50%; border: 2px solid var(--accent-light); border-top-color: var(--accent); animation: spin 1s linear infinite; }
+  .build-file { @apply transition-colors; }
+  .build-file:hover, .build-file:focus-visible { background: var(--bg-hover); outline: none; }
+  .build-file[aria-pressed='true'] { color: var(--accent); background: var(--accent-light); }
+  .build-bar { @apply flex-1 min-w-0; }   /* no track behind it: it shows a size, not progress */
+  .build-bar > span { @apply block h-1.5 rounded-full; min-width: 4px; background: color-mix(in srgb, var(--accent) 60%, transparent); transform-origin: left; animation: buildBar 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+  @keyframes buildRow { from { opacity: 0; transform: translateY(-4px); } }
+  @keyframes buildBar { from { transform: scaleX(0); } }
+  @media (prefers-reduced-motion: reduce) {
+    .build-list > .build-row, .build-bar > span { animation: none; }
+  }
+
   /* ---- Repository chat ---- */
   /* One column for messages and the message box: readable text, and room for diffs */
   .chat-column { @apply w-full mx-auto; max-width: 54rem; }

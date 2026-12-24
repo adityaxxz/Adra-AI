@@ -21,7 +21,7 @@ interface ChatMessageProps {
   onRunAsEdit?: () => void;   // shown when a change was asked for in Ask mode
 }
 
-function UserAvatar({ name }: { name?: string }) {
+export function UserAvatar({ name }: { name?: string }) {
   return (
     <div
       className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-semibold"
@@ -32,7 +32,7 @@ function UserAvatar({ name }: { name?: string }) {
   );
 }
 
-function AIAvatar() {
+export function AIAvatar() {
   return (
     <img
       src="/logo.png"
