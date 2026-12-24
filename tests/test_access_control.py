@@ -181,6 +181,7 @@ async def test_only_the_user_who_started_a_run_receives_its_frames():
 @pytest.mark.integration
 async def test_indexing_cannot_take_over_another_users_run(client, monkeypatch):
     monkeypatch.setattr(M, "_run_indexing_task", lambda **kw: None)
+    monkeypatch.setattr(M, "indexing_repositories", set())     # the stub never finishes, so it would leave r1 busy
     monkeypatch.setitem(M.manager.session_owners, "theirs", "u2")
     assert (await client.post("/repositories/r1/index?session_id=theirs")).status_code == 409
     assert (await client.post("/repositories/r1/index?session_id=mine")).status_code == 200

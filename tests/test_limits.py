@@ -151,6 +151,7 @@ async def client(db_session_maker, monkeypatch, tmp_path):
         db.add(Repository(id="r1", user_id="u1", name="r", provider="github", collection_name="c1"))
         await db.commit()
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(M, "indexing_repositories", set())
     monkeypatch.setattr(M, "ADMIN_EMAILS", {"u1@example.com"})           # admins are held to these limits as well
     M.app.dependency_overrides[M.get_db] = get_db
     M.app.dependency_overrides[M.get_current_user] = lambda: {"sub": "u1", "email": "u1@example.com"}
@@ -159,7 +160,6 @@ async def client(db_session_maker, monkeypatch, tmp_path):
             yield c
     finally:
         M.app.dependency_overrides.clear()
-        M.indexing_repositories.clear()
 
 
 @pytest.mark.integration
