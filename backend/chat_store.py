@@ -7,7 +7,7 @@ neither browser can overwrite what the other just wrote.
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.db_models import Chat
@@ -67,11 +67,11 @@ async def save_chat(db, *, chat_id: str, user_id: str, repository_id: str, title
     for _ in range(2):   # two browsers can race to create the same chat; the second pass finds the row and merges
         chat = (await db.execute(select(Chat).where(Chat.id == chat_id).with_for_update())).scalar_one_or_none()
         if chat is None:
-            chat = Chat(id=chat_id, user_id=user_id, repository_id=repository_id, messages=[])
+            # The title is set once: a browser that still has the old one must not undo a rename.
+            chat = Chat(id=chat_id, user_id=user_id, repository_id=repository_id, title=title[:MAX_TITLE_CHARS], messages=[])
             db.add(chat)
         elif (chat.user_id, chat.repository_id) != (user_id, repository_id):
             return False
-        chat.title = title[:MAX_TITLE_CHARS]
         chat.messages = merge_messages(chat.messages, messages)
         # When it was last talked in, so chats uploaded from a browser keep their place in the list
         last = chat.messages[-1].get("timestamp") if chat.messages else None
@@ -82,6 +82,13 @@ async def save_chat(db, *, chat_id: str, user_id: str, repository_id: str, title
         except IntegrityError:
             await db.rollback()
     raise RuntimeError("could not save chat")
+
+
+async def rename_chat(db, *, chat_id: str, user_id: str, repository_id: str, title: str) -> bool:
+    renamed = await db.execute(update(Chat).where(
+        Chat.id == chat_id, Chat.user_id == user_id, Chat.repository_id == repository_id).values(title=title))
+    await db.commit()
+    return renamed.rowcount > 0
 
 
 async def delete_chat(db, *, chat_id: str, user_id: str, repository_id: str) -> None:

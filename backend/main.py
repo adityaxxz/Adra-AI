@@ -45,8 +45,9 @@ from backend.feedback_store import save_feedback
 from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_session, is_sampled
 from backend.guardrails import check_prompt, enforce_rate_limit
 from backend.edit_review import apply_review
+from backend.other_files import files_left_out, load_other_files, pack_other_files, save_other_files
 from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
-from backend.chat_store import delete_chat, get_chat, list_chats, recent_history, save_chat
+from backend.chat_store import MAX_TITLE_CHARS, delete_chat, get_chat, list_chats, recent_history, rename_chat, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import IGNORE_DIRS, is_own_file, language_of
 from agent.repository.service import index_repository
@@ -277,6 +278,12 @@ class ChatSaveRequest(BaseModel):
     title: str
     messages: List[ChatMessageIn] = Field(min_length=1)   # only the ones added or changed
     origin: Optional[str] = None                          # the browser tab saving it, so it can skip its own update
+
+
+class ChatRenameRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+    origin: Optional[str] = None
 
 
 class GenerationRequest(BaseModel):
@@ -842,12 +849,7 @@ async def get_repository(
         )
     
     # Get files structure if repository is local, showing the same files the scanner indexes
-    from agent.repository.service import ensure_repo_on_disk
-    rehydrated_path = ensure_repo_on_disk(repository.local_path, repository.files, repository.id)
-    if rehydrated_path != repository.local_path:
-        repository.local_path = rehydrated_path
-        await db.commit()
-        await db.refresh(repository)   # the commit expired updated_at, which the response includes
+    await restore_repository(db, repository)
 
     files = {}
     if repository.local_path and os.path.exists(repository.local_path):
@@ -864,7 +866,7 @@ async def get_repository(
                     file_path = os.path.join(root, filename)
                     if not is_own_file(Path(file_path), Path(repository.local_path)):
                         continue
-                    relative_path = os.path.relpath(file_path, repository.local_path)
+                    relative_path = os.path.relpath(file_path, repository.local_path).replace(os.sep, "/")
                     
                     # Check if file extension is supported
                     if language_of(filename) is None:
@@ -906,7 +908,8 @@ async def get_repository(
         "created_at": repository.created_at.isoformat(),
         "updated_at": repository.updated_at.isoformat() if repository.updated_at else None,
         "last_indexed_at": repository.last_indexed_at.isoformat() if repository.last_indexed_at else None,
-        "files": files
+        "files": files,
+        "not_saved": await files_left_out(db, repository.id),   # too large to keep: gone after the next restart
     }
 
 
@@ -920,7 +923,6 @@ async def download_repository(
 
     Built on demand into a temp file and streamed, so nothing is stored anywhere.
     """
-    from agent.repository.service import ensure_repo_on_disk
     from backend.repo_zip import build_repo_zip, zip_filename, RepoZipEmpty, RepoZipTooLarge
 
     result = await db.execute(
@@ -933,12 +935,7 @@ async def download_repository(
     if not repository:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
-    rehydrated_path = await asyncio.to_thread(
-        ensure_repo_on_disk, repository.local_path, repository.files, repository.id
-    )
-    if rehydrated_path != repository.local_path:
-        repository.local_path = rehydrated_path
-        await db.commit()
+    await restore_repository(db, repository)
     if not repository.local_path or not os.path.isdir(repository.local_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository has no files to download")
 
@@ -985,7 +982,6 @@ async def _run_indexing_task(repository_id: str, session_id: str):
     the WebSocket that reports its own progress), so it must not block it.
     """
     from agent.repository.service import (
-        ensure_repo_on_disk,
         snapshot_repo_files,
         clone_github_repo,
         clone_dir_for,
@@ -1005,12 +1001,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
                 await reporter.error("Repository not found")
                 return
 
-            rehydrated_path = await asyncio.to_thread(
-                ensure_repo_on_disk, repository.local_path, repository.files, repository.id
-            )
-            if rehydrated_path != repository.local_path:
-                repository.local_path = rehydrated_path
-                await db.commit()
+            await restore_repository(db, repository)
 
             # Determine repo path - prioritize local path for local repos
             if repository.local_path:
@@ -1049,6 +1040,7 @@ async def _run_indexing_task(repository_id: str, session_id: str):
             repository.is_indexed = True
             repository.last_indexed_at = datetime.utcnow()
             repository.files = await asyncio.to_thread(snapshot_repo_files, repo_path)
+            await save_other_files(db, repository.id, *await asyncio.to_thread(pack_other_files, repo_path, repository.files))
             # The task's stats are per-run under incremental indexing (a no-change
             # re-index reports 0), so take the totals from the snapshot and the
             # collection instead.
@@ -1295,6 +1287,8 @@ async def upload_folder(
         )
         
         db.add(repository)
+        await db.flush()
+        await save_other_files(db, repo_id, *await asyncio.to_thread(pack_other_files, upload_dir, files_snapshot))
         await db.commit()
         await db.refresh(repository)
         
@@ -1316,6 +1310,27 @@ async def upload_folder(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to upload folder: {str(e)}"
         )
+
+
+restore_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+async def restore_repository(db: AsyncSession, repository: Repository) -> Optional[str]:
+    """Put the repository's files back on disk if a restart wiped them; returns the folder. One request at a time per
+    repository, so none can see it half restored."""
+    from agent.repository.service import ensure_repo_on_disk, is_repo_on_disk
+
+    async with restore_locks[repository.id]:
+        if await asyncio.to_thread(is_repo_on_disk, repository.local_path):
+            return repository.local_path
+        path = await asyncio.to_thread(
+            ensure_repo_on_disk, repository.local_path, repository.files, repository.id, await load_other_files(db, repository.id)
+        )
+    if path != repository.local_path:
+        repository.local_path = path
+        await db.commit()
+        await db.refresh(repository)   # the commit expired updated_at, which some callers read
+    return path
 
 
 # =========================
@@ -1386,6 +1401,20 @@ async def save_repository_chat(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
     await _announce_chat(current_user["sub"], repository_id, chat_id, request.origin)
     return {"saved": True}
+
+
+@app.patch("/repositories/{repository_id}/chats/{chat_id}")
+async def rename_repository_chat(
+    repository_id: str,
+    chat_id: str,
+    request: ChatRenameRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    if not await rename_chat(db, chat_id=chat_id, user_id=current_user["sub"], repository_id=repository_id, title=request.title):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
+    await _announce_chat(current_user["sub"], repository_id, chat_id, request.origin)
+    return {"title": request.title}
 
 
 @app.delete("/repositories/{repository_id}/chats/{chat_id}")
@@ -1626,11 +1655,7 @@ async def start_generation(
                 detail="Repository not found"
             )
 
-        from agent.repository.service import ensure_repo_on_disk
-        rehydrated_path = ensure_repo_on_disk(repository.local_path, repository.files, repository.id)
-        if rehydrated_path != repository.local_path:
-            repository.local_path = rehydrated_path
-            await db.commit()
+        await restore_repository(db, repository)
 
         # Determine repo path - prioritize local path for local repos
         if repository.local_path:
@@ -1890,8 +1915,6 @@ async def resolve_edits(
     db: AsyncSession = Depends(get_db)
 ):
     """Accept or reject the files one editing run changed (rejecting restores the pre-edit content)."""
-    from agent.repository.service import ensure_repo_on_disk
-
     result = await db.execute(
         select(Session).where(
             Session.id == session_id,
@@ -1910,9 +1933,7 @@ async def resolve_edits(
     if not session or not repository or not (session.result or {}).get("edited_files"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No edits found for that session")
 
-    repo_path = await asyncio.to_thread(
-        ensure_repo_on_disk, repository.local_path, repository.files, repository.id
-    )
+    repo_path = await restore_repository(db, repository)
     outcome = await asyncio.to_thread(
         apply_review, repo_path, session.result, request.accept, request.reject, request.edited
     )

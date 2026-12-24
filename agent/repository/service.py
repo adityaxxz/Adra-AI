@@ -1,8 +1,10 @@
+import io
 import logging
 import os
 import shutil
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 from typing import Callable, Optional
 import subprocess
@@ -187,29 +189,40 @@ def snapshot_repo_files(repo_path: str) -> dict:
     return {file.path.replace("\\", "/"): file.content for file in files}
 
 
-def ensure_repo_on_disk(local_path: str, files: dict, repo_id: str) -> str:
+def is_repo_on_disk(local_path: Optional[str]) -> bool:
+    return bool(local_path) and os.path.isdir(local_path) and any(Path(local_path).rglob("*"))
+
+
+def ensure_repo_on_disk(local_path: str, files: dict, repo_id: str, other_files: Optional[bytes] = None) -> str:
     """
     Recreate the repo directory from a persisted files snapshot if the on-disk
     copy is missing or empty (e.g. an ephemeral dyno filesystem got wiped).
     Returns the path files now live at, or the original local_path unchanged
     if rehydration wasn't needed or there was no snapshot to rehydrate from.
+
+    `other_files` is a ZIP of the files that aren't in the snapshot (backend/other_files.py).
     """
-    if not files:
+    if not files and not other_files:
         return local_path
 
-    if local_path and os.path.isdir(local_path) and any(Path(local_path).rglob("*")):
+    if is_repo_on_disk(local_path):
         return local_path
 
     target = Path(local_path) if local_path else Path(f"./temp_repos/{repo_id}")
 
-    for rel_path, content in files.items():
+    if other_files:
+        with zipfile.ZipFile(io.BytesIO(other_files)) as archive:
+            archive.extractall(target)       # never writes outside `target`
+
+    # After the ZIP: an edited file is in both, and this is the newer one
+    for rel_path, content in (files or {}).items():
         if content is None or ".." in Path(rel_path).parts:
             continue
         full_path = target / rel_path
         full_path.parent.mkdir(parents=True, exist_ok=True)
         full_path.write_text(content, encoding="utf-8")
 
-    logger.info(f"Rehydrated {len(files)} file(s) to {target}")
+    logger.info(f"Rehydrated {len(files or {})} file(s) to {target}")
     return str(target)
 
 

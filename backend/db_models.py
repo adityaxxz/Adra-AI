@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Text, Integer, Float, ForeignKey, JSON, Enum, Boolean, UniqueConstraint
+from sqlalchemy import Column, String, DateTime, Text, Integer, Float, ForeignKey, JSON, Enum, Boolean, LargeBinary, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -104,6 +104,16 @@ class Repository(Base):
     
     # Relationships
     user = relationship("User", back_populates="repositories")
+
+
+class RepositoryOtherFiles(Base):
+    """A repository's files that aren't in `Repository.files` (see backend/other_files.py). A table of its own, so
+    nothing loads it by accident."""
+    __tablename__ = "repository_other_files"
+
+    repository_id = Column(String, ForeignKey("repositories.id", ondelete="CASCADE"), primary_key=True)
+    archive = Column(LargeBinary)  # a ZIP; None if there are no such files
+    left_out = Column(Text, nullable=False, default="[]")  # JSON list of paths that didn't fit
 
 
 class Session(Base):

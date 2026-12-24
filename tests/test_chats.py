@@ -105,6 +105,17 @@ async def test_deleting_a_chat_or_its_repository_removes_it(client, db_session_m
 
 
 @pytest.mark.integration
+async def test_a_rename_lasts_and_is_private(client):
+    await _save(client, _msg("a", 1), title="First question")
+    assert (await client.patch(f"{URL}/c1", json={"title": "  Login work  "})).json() == {"title": "Login work"}
+    await _save(client, _msg("b", 2), title="First question")              # another browser, still showing the old title
+    assert (await client.get(URL)).json()[0]["title"] == "Login work"
+    assert (await client.patch(f"{URL}/c1", json={"title": "   "})).status_code == 422
+    client.user = "u2"
+    assert (await client.patch(f"{URL}/c1", json={"title": "mine now"})).status_code == 404
+
+
+@pytest.mark.integration
 async def test_oversized_and_malformed_saves_are_refused(client, monkeypatch):
     assert (await client.put(f"{URL}/c1", json={"title": "x", "messages": [{"role": "user"}]})).status_code == 422
     assert (await client.put(f"{URL}/c1", json={"title": "x", "messages": []})).status_code == 422
