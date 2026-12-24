@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type JSX } from 'react';
 
 interface ProjectDirectoryViewerProps {
   files: Record<string, string | null>;

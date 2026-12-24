@@ -6,7 +6,7 @@ export type Mode = 'ask' | 'editor';
 
 /** The message box: Ask or Edit, the text, and send. Enter sends, Shift+Enter starts a new line. */
 export function ChatInput({ inputRef, value, onChange, mode, onMode, onSend, placeholder, disabled, busy = false }: {
-  inputRef: RefObject<HTMLTextAreaElement>;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
   onChange: (value: string) => void;
   mode: Mode;

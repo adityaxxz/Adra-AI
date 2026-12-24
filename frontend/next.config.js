@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // `next dev` would write an AGENTS.md here
+  agentRules: false,
+  experimental: { agentUpgrade: false },
+  devIndicators: { position: 'bottom-right' },   // the profile menu is at the bottom left
   async headers() {
     return [{
       source: '/:path*',

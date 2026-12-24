@@ -211,7 +211,7 @@ flowchart LR
 
 | Layer | Tools |
 |-------|-------|
-| Frontend | Next.js 14, React 18, TypeScript, Tailwind CSS |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS |
 | Backend | FastAPI, Python 3.11, SQLAlchemy 2.0 (async) |
 | Database | PostgreSQL + asyncpg (production: Neon, Postgres 18; local: Postgres 16 via Docker Compose) |
 | Vector Store | Qdrant (production: Qdrant Cloud; local: Qdrant v1.12.0 via Docker Compose) |
