@@ -1,13 +1,22 @@
 import re
 import ast
 from typing import List, Optional, Set
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_text_splitters import Language, RecursiveCharacterTextSplitter
 from agent.repository.models import CodeChunk, RepositoryFile
 from agent.repository.file_hash import generate_file_hash, generate_chunk_hash
 
 
 # Files with <= this many lines get a whole-file chunk in addition to structural chunks
 WHOLE_FILE_THRESHOLD = 80
+
+# Languages the splitter knows where to cut (class, function, ...). The rest are cut at blank lines, then lines.
+SPLITTER_LANGUAGES = {language.value for language in Language}
+
+
+def is_generated(path: str) -> bool:
+    """Lock files and minified code: large, and no help in answering a question. Kept in the repository, not indexed."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in ("package-lock.json", "pnpm-lock.yaml") or name.endswith((".min.js", ".min.css"))
 
 
 class CodeAwareChunker:
@@ -23,6 +32,8 @@ class CodeAwareChunker:
 
     def chunk_file(self, file: RepositoryFile) -> List[CodeChunk]:
         """Chunk a file based on its language using code-aware strategies."""
+        if is_generated(file.path):
+            return []
         language = file.language.lower()
 
         if language == "python":
@@ -555,7 +566,11 @@ class CodeAwareChunker:
     def _chunk_generic(self, file: RepositoryFile) -> List[CodeChunk]:
         """Fallback generic chunking using RecursiveCharacterTextSplitter."""
         file_hash = generate_file_hash(file.content)
-        text_chunks = self.fallback_splitter.split_text(file.content)
+        splitter = self.fallback_splitter
+        if file.language in SPLITTER_LANGUAGES:
+            splitter = RecursiveCharacterTextSplitter.from_language(
+                Language(file.language), chunk_size=self.chunk_size, chunk_overlap=self.chunk_overlap)
+        text_chunks = splitter.split_text(file.content)
 
         return [
             CodeChunk(

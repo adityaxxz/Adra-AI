@@ -88,7 +88,8 @@ def index_repository(repo_path: str, collection_name: str = "repo_chunks", reset
                 stats.files_deleted = len(existing_files)
                 for file_path in existing_files:
                     delete_file_chunks(file_path, collection_name)
-            return stats
+                return stats
+            raise ValueError("No supported files found.")   # it used to count as indexed, with 0 files
 
         current_file_map = {file.path: file for file in files}
 

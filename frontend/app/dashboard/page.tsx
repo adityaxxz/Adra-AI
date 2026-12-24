@@ -99,6 +99,7 @@ export default function Dashboard() {
       router.push(`/projects/${created.id}?start=1`);
     } catch (e) {
       console.error(e);
+      alert(userErrorMessage(e, 'Could not create the project. Please try again.'));
     } finally {
       setCreatingProject(false);
     }

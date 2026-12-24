@@ -243,17 +243,18 @@ def test_question_answering_returns_answer_and_keeps_state(monkeypatch):
     assert "def add" in seen["prompt"]
 
 
-def test_retrieval_failure_degrades_to_empty_context_instead_of_failing_the_run(monkeypatch):
+def test_an_edit_goes_on_without_context_when_the_search_fails(project, monkeypatch):
+    """It still has the file list and reads files from disk. A question can't (tests/test_batch3.py)."""
     def boom(*a, **k):
         raise RuntimeError("qdrant down")
 
+    _edit_repo(project)
+    monkeypatch.setattr(G, "structured_invoke", _editing_llm())
     monkeypatch.setattr(G, "search_repository", boom)
-    monkeypatch.setattr(G, "simple_invoke", lambda prompt, **kw: "I could not see the code")
-    result = G.question_answering_agent.invoke(
-        {"user_prompt": "q", "repo_path": ".", "collection_name": "c", "session_id": "s"}, {"recursion_limit": 10}
+    result = G.repository_editing_agent.invoke(
+        {"user_prompt": "edit it", "repo_path": str(project), "collection_name": "c", "session_id": "s"}, {"recursion_limit": 30}
     )
-    assert result["answer"] == "I could not see the code"
-    assert result["retrieved_context"] == ""
+    assert result["retrieved_context"] == "" and result["coder_state"].task_plan.steps
 
 
 # ------------------------------------------------- whole-file safety, skipping, scoping

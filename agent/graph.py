@@ -348,7 +348,9 @@ def integrator_agent(state: dict) -> dict:
 
 @traceable(name="repository_agent", run_type="chain")
 @langfuse_observe("repository_agent", as_type="retriever")
-def repository_agent(state: dict):
+def repository_agent(state: dict, required: bool = False):
+    """Find the code the request is about. Editing can go on without it (the planner sees the file list, and files are
+    read from disk); a question can't, so it sets `required` and a failed search fails the run."""
     report_progress("Searching your codebase")
     try:
         collection_name = state.get("collection_name", None)
@@ -362,6 +364,8 @@ def repository_agent(state: dict):
             """ for r in results)
 
     except Exception as e:
+        if required:
+            raise
         logger.warning(f"repository_agent: context retrieval failed, proceeding without repo context: {e}")
         context = ""
 
@@ -374,6 +378,9 @@ def explainer_agent(state: dict) -> dict:
     """Answer user's question about the codebase using retrieved context."""
     user_question = state["user_prompt"]
     retrieved_context = state.get("retrieved_context", "")
+    if not retrieved_context.strip():
+        return _carry(state, answer="I couldn't find any indexed code in this repository, so I can't answer that yet. "
+                                    "Try indexing it again.")
 
     report_progress("Writing an answer")
     prompt = explainer_prompt(user_question, retrieved_context)
@@ -426,7 +433,7 @@ repository_editing_agent = repository_editing_graph.compile()
 
 # Question Answering Graph (ask about project without editing)
 question_answering_graph = StateGraph(dict)
-question_answering_graph.add_node("repository", repository_agent)
+question_answering_graph.add_node("repository", lambda state: repository_agent(state, required=True))
 question_answering_graph.add_node("explainer", explainer_agent)
 
 question_answering_graph.add_edge(START, "repository")

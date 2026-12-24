@@ -3,13 +3,14 @@ load_dotenv()
 
 import asyncio
 import hmac
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Query, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy import select, func, text, update
+from sqlalchemy import case, select, func, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from prometheus_fastapi_instrumentator import Instrumentator
 from typing import Optional, List, Dict, Literal
@@ -47,7 +48,7 @@ from backend.edit_review import apply_review
 from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
 from backend.chat_store import delete_chat, get_chat, list_chats, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
-from agent.repository.scanner import is_own_file
+from agent.repository.scanner import IGNORE_DIRS, is_own_file, language_of
 from agent.repository.service import index_repository
 from backend.rate_limit import limiter, RATE_LIMITS, rate_limit_handler
 from backend.error_handlers import (
@@ -476,9 +477,11 @@ async def list_projects(
 ):
     """List all projects for the current user."""
     result = await db.execute(
-        select(Project).where(Project.user_id == current_user["sub"]).order_by(Project.created_at.desc())
+        # Only what the list shows: a row's `files` holds the whole project
+        select(Project.id, Project.name, Project.description, Project.status, Project.created_at, Project.updated_at)
+        .where(Project.user_id == current_user["sub"]).order_by(Project.created_at.desc())
     )
-    projects = result.scalars().all()
+    projects = result.all()
     
     return [
         {
@@ -783,10 +786,21 @@ async def list_repositories(
     db: AsyncSession = Depends(get_db)
 ):
     """List all repositories for the current user."""
-    result = await db.execute(
-        select(Repository).where(Repository.user_id == current_user["sub"]).order_by(Repository.created_at.desc())
+    # files_count is 0 until a repository is indexed; count the saved files then, inside the database.
+    saved_files = select(func.count()).select_from(func.json_object_keys(Repository.files).alias()).correlate(Repository)
+    files_count = case(
+        (Repository.files_count > 0, Repository.files_count),
+        (func.json_typeof(Repository.files) == "object", saved_files.scalar_subquery()),
+        else_=0,
     )
-    repositories = result.scalars().all()
+    result = await db.execute(
+        # Only what the list shows: a row's `files` holds the whole repository
+        select(Repository.id, Repository.name, Repository.url, Repository.provider, Repository.collection_name,
+               Repository.is_indexed, Repository.chunks_count, Repository.created_at, Repository.last_indexed_at,
+               files_count.label("files_count"))
+        .where(Repository.user_id == current_user["sub"]).order_by(Repository.created_at.desc())
+    )
+    repositories = result.all()
     
     return [
         {
@@ -796,10 +810,7 @@ async def list_repositories(
             "provider": r.provider,
             "collection_name": r.collection_name,
             "is_indexed": r.is_indexed,
-            # files_count may be 0/stale for repos indexed before the column was
-            # correctly populated; fall back to the files JSON snapshot count so
-            # the UI always shows the real number.
-            "files_count": r.files_count or len(r.files or {}),
+            "files_count": r.files_count,
             "chunks_count": r.chunks_count,
             "created_at": r.created_at.isoformat(),
             "last_indexed_at": r.last_indexed_at.isoformat() if r.last_indexed_at else None
@@ -829,32 +840,7 @@ async def get_repository(
             detail="Repository not found"
         )
     
-    # Get files structure if repository is local
-    # Filter to only show supported files (same as scanner)
-    SUPPORTED_EXTENSIONS = {
-        ".py": "python",
-        ".js": "javascript",
-        ".ts": "typescript",
-        ".tsx": "typescript",
-        ".jsx": "javascript",
-        ".html": "html",
-        ".css": "css",
-        ".md": "markdown",
-        ".json": "json",
-    }
-    
-    IGNORE_DIRS = {
-        ".git",
-        ".venv",
-        "venv",
-        "__pycache__",
-        "node_modules",
-        "dist",
-        "build",
-        ".next",
-        "lib",
-    }
-    
+    # Get files structure if repository is local, showing the same files the scanner indexes
     from agent.repository.service import ensure_repo_on_disk
     rehydrated_path = ensure_repo_on_disk(repository.local_path, repository.files, repository.id)
     if rehydrated_path != repository.local_path:
@@ -880,8 +866,7 @@ async def get_repository(
                     relative_path = os.path.relpath(file_path, repository.local_path)
                     
                     # Check if file extension is supported
-                    file_ext = os.path.splitext(filename)[1].lower()
-                    if file_ext not in SUPPORTED_EXTENSIONS:
+                    if language_of(filename) is None:
                         continue
                     
                     try:
@@ -1432,6 +1417,11 @@ async def refresh_repository_index(repo_path: Optional[str], collection_name: Op
         logger.warning(f"Search index refresh failed for {collection_name!r}: {e}")
 
 
+# One lock per repository: an edit and the re-indexing after it finish before the next edit on that repository starts.
+# A second one (from another tab or browser) waits its turn, then works from the files the first one left.
+edit_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
 async def _run_generation_task(
     mode: SessionMode,
     session_id: str,
@@ -1478,27 +1468,30 @@ async def _run_generation_task(
                         await db.commit()
 
             elif mode == SessionMode.EDITING:
-                task_result = await task_manager.execute_repository_editing(
-                    session_id=session_id,
-                    user_prompt=prompt,
-                    repo_path=repo_path,
-                    collection_name=collection_name,
-                    recursion_limit=recursion_limit
-                )
-
-                # Persist edited file contents so they survive a disk wipe even if a
-                # full re-index never runs again before the next restart.
-                if task_result.get("success") and task_result.get("edited_files") and repository_id:
-                    result = await db.execute(
-                        select(Repository).where(Repository.id == repository_id)
+                if edit_locks[repository_id].locked():
+                    await manager.broadcast_progress(session_id, step="progress", message="Waiting for the edit before this one to finish")
+                async with edit_locks[repository_id]:
+                    task_result = await task_manager.execute_repository_editing(
+                        session_id=session_id,
+                        user_prompt=prompt,
+                        repo_path=repo_path,
+                        collection_name=collection_name,
+                        recursion_limit=recursion_limit
                     )
-                    repository = result.scalar_one_or_none()
-                    if repository:
-                        repository.files = {**(repository.files or {}), **task_result["edited_files"]}
-                        await db.commit()
-                # The run wrote to disk (the user already has the result): re-index so later questions see the new code.
-                if task_result.get("success") and task_result.get("edited_files"):
-                    await refresh_repository_index(repo_path, collection_name)
+
+                    # Persist edited file contents so they survive a disk wipe even if a
+                    # full re-index never runs again before the next restart.
+                    if task_result.get("success") and task_result.get("edited_files") and repository_id:
+                        result = await db.execute(
+                            select(Repository).where(Repository.id == repository_id)
+                        )
+                        repository = result.scalar_one_or_none()
+                        if repository:
+                            repository.files = {**(repository.files or {}), **task_result["edited_files"]}
+                            await db.commit()
+                    # The run wrote to disk (the user already has the result): re-index so later questions see the new code.
+                    if task_result.get("success") and task_result.get("edited_files"):
+                        await refresh_repository_index(repo_path, collection_name)
 
             else:  # QUESTION_ANSWERING
                 task_result = await task_manager.execute_question_answering(
@@ -1772,9 +1765,11 @@ async def list_sessions(
 ):
     """List recent sessions for the current user."""
     result = await db.execute(
-        select(Session).where(Session.user_id == current_user["sub"]).order_by(Session.created_at.desc()).limit(limit)
+        select(Session.id, Session.mode, Session.project_id, Session.repository_id, Session.is_active,
+               Session.created_at, Session.completed_at)   # not `result`, which holds whole files
+        .where(Session.user_id == current_user["sub"]).order_by(Session.created_at.desc()).limit(limit)
     )
-    sessions = result.scalars().all()
+    sessions = result.all()
     
     return [
         {

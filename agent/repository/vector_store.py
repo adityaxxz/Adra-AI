@@ -252,20 +252,16 @@ def count_chunks(collection_name: str = None) -> int | None:
 
 
 def search(query_embedding: list[float], collection_name: str = None, limit: int = 5) -> list[dict]:
-    """Search for similar chunks. Returns a list of {id, score, payload} dicts."""
+    """Search for similar chunks. Returns a list of {id, score, payload} dicts. Raises if the search fails."""
     name = collection_name or _active_collection_name
-    try:
-        response = client.query_points(
-            collection_name=name,
-            query=query_embedding,
-            limit=limit,
-            with_payload=True,
-        )
+    response = client.query_points(
+        collection_name=name,
+        query=query_embedding,
+        limit=limit,
+        with_payload=True,
+    )
 
-        return [
-            {"id": point.id, "score": point.score, "payload": point.payload}
-            for point in response.points
-        ]
-    except Exception as e:
-        logger.error(f"Vector search failed for collection {name!r}: {e}", exc_info=True)
-        return []
+    return [
+        {"id": point.id, "score": point.score, "payload": point.payload}
+        for point in response.points
+    ]

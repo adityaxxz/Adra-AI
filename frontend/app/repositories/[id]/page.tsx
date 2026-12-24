@@ -236,8 +236,9 @@ function RepositoryPageInner() {
       return;
     }
 
-    // Chat messages
-    if (mode === 'ask') {
+    // Chat messages. Read by the mode the run was started in: the Ask/Edit switch may have moved since.
+    const runMode = lastRequestRef.current?.mode ?? mode;
+    if (runMode === 'ask') {
       if (latestMessage.type === 'complete') {
         const answer = latestMessage.result?.answer || latestMessage.result?.message ||
           latestMessage.data?.answer || latestMessage.data?.message || latestMessage.message;
@@ -247,7 +248,7 @@ function RepositoryPageInner() {
       } else if (latestMessage.type === 'error') {
         addFailureMessage(latestMessage.error || 'Something went wrong. Please try again.');
       }
-    } else if (mode === 'editor') {
+    } else if (runMode === 'editor') {
       if (latestMessage.type === 'complete') {
         const result = latestMessage.result || {};
         const editedFiles: Record<string, string> = result.edited_files || {};
@@ -281,7 +282,7 @@ function RepositoryPageInner() {
       addFailureMessage(result?.user_message || 'Something went wrong. Please try again.');
       return;
     }
-    if (mode === 'ask') {
+    if ((lastRequestRef.current?.mode ?? mode) === 'ask') {
       const answer = result.answer ?? result.result?.answer;
       addAssistantMessage(
         answer ? String(answer) : 'The run finished but no answer was returned. Please try again.',
@@ -608,7 +609,7 @@ function RepositoryPageInner() {
 
   const handleRetry = (retry: { prompt: string; mode: Mode }) => {
     if (isProcessing) return;
-    setMode(retry.mode);   // the reply is read according to the mode, so match the original request
+    setMode(retry.mode);
     submitPrompt(retry.prompt, retry.mode);
   };
 
