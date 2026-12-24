@@ -46,7 +46,7 @@ from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_sess
 from backend.guardrails import check_prompt, enforce_rate_limit
 from backend.edit_review import apply_review
 from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
-from backend.chat_store import delete_chat, get_chat, list_chats, save_chat
+from backend.chat_store import delete_chat, get_chat, list_chats, recent_history, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import IGNORE_DIRS, is_own_file, language_of
 from agent.repository.service import index_repository
@@ -286,6 +286,7 @@ class GenerationRequest(BaseModel):
     repository_id: Optional[str] = None
     recursion_limit: int = 100
     session_id: Optional[str] = None  # Allow frontend to provide session ID
+    chat_id: Optional[str] = None     # the chat a question belongs to, so it can refer to what was said before
 
 
 # =========================
@@ -1431,7 +1432,9 @@ async def _run_generation_task(
     repository_id: Optional[str],
     repo_path: Optional[str],
     collection_name: Optional[str],
-    recursion_limit: int
+    recursion_limit: int,
+    history: str = "",
+    previous_question: str = "",
 ):
     """Run the agent pipeline and persist its result. Executed as a FastAPI
     background task (after the /generate response is already sent) because
@@ -1499,7 +1502,9 @@ async def _run_generation_task(
                     user_prompt=prompt,
                     repo_path=repo_path,
                     collection_name=collection_name,
-                    recursion_limit=recursion_limit
+                    recursion_limit=recursion_limit,
+                    history=history,
+                    previous_question=previous_question,
                 )
 
             # Keep what the run cost/did, for evaluation. Never raises (see run_store).
@@ -1697,6 +1702,12 @@ async def start_generation(
             )
         collection_name = repository.collection_name
 
+    history = previous_question = ""
+    if request.mode == SessionMode.QUESTION_ANSWERING and request.chat_id:
+        chat = await get_chat(db, chat_id=request.chat_id, user_id=current_user["sub"], repository_id=request.repository_id)
+        if chat:
+            history, previous_question = recent_history(chat.messages)
+
     # The new Session row above already proves the id is unused; this makes its frames go to this user only.
     manager.claim_session(session_id, current_user["sub"])
     background_tasks.add_task(
@@ -1709,7 +1720,9 @@ async def start_generation(
         repository_id=request.repository_id,
         repo_path=repo_path,
         collection_name=collection_name,
-        recursion_limit=request.recursion_limit
+        recursion_limit=request.recursion_limit,
+        history=history,
+        previous_question=previous_question,
     )
 
     return {

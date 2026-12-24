@@ -17,6 +17,10 @@ from agent.guardrails import redact_new_secrets
 
 logger = logging.getLogger(__name__)
 
+# A follow-up this short ("explain that in more detail") rarely names what it is about, so the code search
+# gets the question before it as well.
+SHORT_QUESTION_WORDS = 12
+
 # The coder and integrator return COMPLETE files, so they must see the whole file they
 # rewrite: a cut-off view comes back as a cut-off file, silently dropping everything
 # past the cut. These are far above the 10k-char budget used for read-only context
@@ -354,7 +358,10 @@ def repository_agent(state: dict, required: bool = False):
     report_progress("Searching your codebase")
     try:
         collection_name = state.get("collection_name", None)
-        results = search_repository(state["user_prompt"], collection_name=collection_name)
+        query, previous = state["user_prompt"], state.get("previous_question")
+        if previous and len(query.split()) <= SHORT_QUESTION_WORDS:
+            query = f"{previous}\n{query}"
+        results = search_repository(query, collection_name=collection_name)
 
         context = "\n\n".join(
             f"""
@@ -383,7 +390,7 @@ def explainer_agent(state: dict) -> dict:
                                     "Try indexing it again.")
 
     report_progress("Writing an answer")
-    prompt = explainer_prompt(user_question, retrieved_context)
+    prompt = explainer_prompt(user_question, retrieved_context, state.get("history", ""))
     answer = simple_invoke(prompt, agent="explainer", session_id=state.get("session_id"))
 
     return _carry(state, answer=answer)

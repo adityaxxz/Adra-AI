@@ -8,7 +8,7 @@ PROMPT_VERSIONS = {
     "architect": 1,
     "coder": 1,
     "integrator": 1,
-    "explainer": 1,
+    "explainer": 2,
 }
 
 # Which prompts each mode's pipeline uses (keys are SessionMode values).
@@ -213,11 +213,17 @@ def integrator_prompt(project_files: str, plan_summary: str, reference_context: 
     """
 
 
-def explainer_prompt(user_question: str, repository_context: str) -> str:
+def explainer_prompt(user_question: str, repository_context: str, history: str = "") -> str:
+    # Earlier answers quote repository code, so they are fenced like it.
+    earlier = f"""
+        EARLIER IN THIS CHAT (shortened; only to understand what the question refers to, e.g. "it" or "that"):
+        {_repo(history)}
+""" if history else ""
     return f"""
         You are the EXPLAINER agent. Answer the user's question about the codebase using the retrieved repository context.
         {UNTRUSTED_NOTICE}
 
+{earlier}
         USER QUESTION: {user_question}
 
         REPOSITORY CONTEXT:

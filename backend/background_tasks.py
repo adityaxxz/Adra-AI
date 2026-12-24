@@ -36,6 +36,8 @@ _INTERNAL_STATE_KEYS = {
     "task_plan",
     "coder_state",
     "retrieved_context",
+    "history",
+    "previous_question",
 }
 
 
@@ -410,7 +412,9 @@ class BackgroundTaskManager:
         user_prompt: str,
         repo_path: str,
         collection_name: str,
-        recursion_limit: int = 100
+        recursion_limit: int = 100,
+        history: str = "",
+        previous_question: str = "",
     ) -> Dict:
         """Execute question answering agent in background."""
         reporter = ProgressReporter(session_id)
@@ -456,6 +460,8 @@ class BackgroundTaskManager:
                 recursion_limit,
                 session_id,
                 _progress_sender(session_id, loop),
+                history,
+                previous_question,
             )
             metrics = result.pop("_metrics", None)
             if metrics:
@@ -501,6 +507,8 @@ class BackgroundTaskManager:
         recursion_limit: int,
         session_id: Optional[str] = None,
         on_progress: Optional[Callable[[str], None]] = None,
+        history: str = "",
+        previous_question: str = "",
     ) -> Dict:
         """Synchronous wrapper for question answering agent. Runs in a worker
         thread; see `_run_project_generation_agent` for why context binding
@@ -515,7 +523,9 @@ class BackgroundTaskManager:
                 "user_prompt": user_prompt,
                 "repo_path": repo_path,
                 "collection_name": collection_name,
-                "session_id": session_id
+                "session_id": session_id,
+                "history": history,                       # what was said before in this chat (backend/chat_store.py)
+                "previous_question": previous_question,
             }
 
             result = agent.invoke(

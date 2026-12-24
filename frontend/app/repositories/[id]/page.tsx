@@ -19,6 +19,7 @@ import {
   saveMessages,
   createNewSession,
   newMessage,
+  pendingQuestion,
   withMessages,
   onChatsChanged,
   getActiveSessionId,
@@ -48,8 +49,13 @@ interface Repo { id: string; name: string; is_indexed: boolean; provider: string
 
 type Mode = 'ask' | 'editor';
 
+/** The run whose reply this page is waiting for, and the chat that reply belongs in. */
+interface ChatRun { id: string; mode: Mode; prompt: string; chat: ChatSession; askedAt: number; resumed: boolean; }
+
 // No frame from a running run for this long ends the wait with an error (see the silence effect).
 const RUN_SILENCE_TIMEOUT_MS = 10 * 60 * 1000;
+// A question the server still doesn't know after this long never reached it.
+const RUN_START_TIMEOUT_MS = 60 * 1000;
 
 // ----- Icons -----
 function SendIcon({ spinning }: { spinning?: boolean }) {
@@ -100,12 +106,14 @@ function RepositoryPageInner() {
   const currentSessionRef = useRef(currentSession);
   currentSessionRef.current = currentSession;
   const wantedChatRef = useRef<string | null>(null);   // the chat last asked for; a slower, older load is ignored
-  const runChatRef = useRef<ChatSession | null>(null); // the chat the current run was asked in; its reply goes there
+  const runRef = useRef<ChatRun | null>(null);
 
   // UI state
   const [mode, setMode] = useState<Mode>('ask');
   const [input, setInput] = useState('');
-  const [isProcessing, setIsProcessing] = useState(false);
+  // Read from the chat, not remembered by this page: after a reload, or in another browser, the question is still waiting.
+  const pending = pendingQuestion(currentSession);
+  const isProcessing = !!pending;
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedFileContent, setSelectedFileContent] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -113,7 +121,6 @@ function RepositoryPageInner() {
   const [downloading, setDownloading] = useState(false);
   // Status line under the chat while a run works ("Planning the changes"); null shows "Thinking".
   const [progressText, setProgressText] = useState<string | null>(null);
-  const lastRequestRef = useRef<{ prompt: string; mode: Mode } | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -237,7 +244,7 @@ function RepositoryPageInner() {
     }
 
     // Chat messages. Read by the mode the run was started in: the Ask/Edit switch may have moved since.
-    const runMode = lastRequestRef.current?.mode ?? mode;
+    const runMode = runRef.current?.mode ?? mode;
     if (runMode === 'ask') {
       if (latestMessage.type === 'complete') {
         const answer = latestMessage.result?.answer || latestMessage.result?.message ||
@@ -282,7 +289,7 @@ function RepositoryPageInner() {
       addFailureMessage(result?.user_message || 'Something went wrong. Please try again.');
       return;
     }
-    if ((lastRequestRef.current?.mode ?? mode) === 'ask') {
+    if ((runRef.current?.mode ?? mode) === 'ask') {
       const answer = result.answer ?? result.result?.answer;
       addAssistantMessage(
         answer ? String(answer) : 'The run finished but no answer was returned. Please try again.',
@@ -308,20 +315,18 @@ function RepositoryPageInner() {
   // doing nothing leaves the composer disabled forever. Instead ask the API
   // what actually happened, which also recovers results the socket missed.
   useEffect(() => {
-    if (!isProcessing || !sessionId) return;
-    if (isConnected) {
-      wasConnectedRef.current = true;
-      return;
+    if (!isProcessing || !sessionId || sessionId !== runRef.current?.id) return;
+    if (!runRef.current.resumed) {     // a resumed run may have finished before this page connected, so always ask
+      if (isConnected) {
+        wasConnectedRef.current = true;
+        return;
+      }
+      if (!wasConnectedRef.current) return; // never connected yet; still starting up
     }
-    if (!wasConnectedRef.current) return; // never connected yet; still starting up
 
-    let attempts = 0;
     let timer: ReturnType<typeof setInterval> | null = null;
-    const MAX_ATTEMPTS = 100; // ~5 minutes at 3s
-    // `check` is async, and a slow or restarting server leaves several requests in
-    // flight at once. Without these guards each one that comes back finished applies
-    // the result, posting the same reply repeatedly - and one that outlives this effect
-    // (the socket delivered the result first) posts a duplicate too.
+    // `check` is async, and a slow or restarting server leaves several requests in flight at once: `inFlight` keeps it
+    // to one, and `done` ignores an answer that arrives after this effect ended.
     let done = false;
     let inFlight = false;
     const stop = () => {
@@ -331,7 +336,6 @@ function RepositoryPageInner() {
     const check = async () => {
       if (done || inFlight) return;
       inFlight = true;
-      attempts += 1;
       try {
         const session = await generationAPI.getSession(sessionId);
         if (done) return;
@@ -339,19 +343,17 @@ function RepositoryPageInner() {
           done = true;
           stop();
           applySessionOutcome(session.result);
-          return;
         }
-      } catch {
-        // Server may be mid-restart; keep trying until the attempt cap.
+      } catch (e: any) {
+        // Unknown to the server: normal for a moment while it is being sent, but not later. Anything else (a server
+        // mid-restart) is tried again, until the silence limit above ends the wait.
+        if (!done && e?.response?.status === 404 && Date.now() - (runRef.current?.askedAt ?? 0) > RUN_START_TIMEOUT_MS) {
+          done = true;
+          stop();
+          addFailureMessage('This request was interrupted before it started. Please try again.');
+        }
       } finally {
         inFlight = false;
-      }
-      if (!done && attempts >= MAX_ATTEMPTS) {
-        done = true;
-        stop();
-        addAssistantMessage(
-          'Lost connection to the server and the run is still not finished. It may still be processing — reload the page to check.'
-        );
       }
     };
 
@@ -359,6 +361,19 @@ function RepositoryPageInner() {
     check();
     return () => { done = true; stop(); };
   }, [isConnected, isProcessing, sessionId, mode]);
+
+  // Pick up a question that is waiting for a reply this page isn't listening for: asked before a reload, in another
+  // browser, or in this chat before moving to another one.
+  useEffect(() => {
+    if (!chatLoaded || isIndexing || !pending?.run || pending.run.id === sessionId) return;
+    runRef.current = {
+      ...pending.run, prompt: pending.content, chat: currentSession, resumed: true,
+      askedAt: Date.parse(pending.timestamp ?? '') || 0,
+    };
+    wasConnectedRef.current = false;
+    setProgressText(null);
+    setSessionId(pending.run.id);
+  }, [chatLoaded, isIndexing, pending?.run?.id, sessionId]);
 
   // Same reasoning as the chat recovery above, for indexing. Indexing has no
   // Session row to consult, so the repository's own is_indexed flag is the
@@ -471,6 +486,18 @@ function RepositoryPageInner() {
   };
 
   // ---- Session helpers ----
+  // Every page watching a run saves its reply, under one id, so the chat gets it once. The first one is kept: a later
+  // copy would undo a rating or a review made in the meantime.
+  const putReply = (run: ChatRun | null, reply: Omit<ChatMessageType, 'id' | 'timestamp'>) => {
+    const chat = run?.chat.id === currentSessionRef.current.id ? currentSessionRef.current : run?.chat ?? currentSessionRef.current;
+    const message = newMessage(reply, run ? `reply_${run.id}` : undefined);
+    // Messages sort by time, and the question may come from a device whose clock is ahead of this one
+    const asked = chat.messages[chat.messages.length - 1]?.timestamp;
+    if (asked && message.timestamp! <= asked) message.timestamp = new Date(Date.parse(asked) + 1).toISOString();
+    if (!chat.messages.some(m => m.id === message.id)) putMessages(chat, [message]);
+    setProgressText(null);
+  };
+
   // Add messages to a chat, or replace the ones with the same id: on screen if it's the open one, and in the account.
   const putMessages = (chat: ChatSession, changed: ChatMessageType[]): ChatSession => {
     const updated = withMessages(chat, changed);
@@ -486,19 +513,12 @@ function RepositoryPageInner() {
     runSessionId?: string,
     originalFiles?: Record<string, string | null>
   ) => {
-    putMessages(runChatRef.current ?? currentSession, [
-      newMessage({ role: 'assistant', content, editedFiles, runSessionId, originalFiles }),
-    ]);
-    setIsProcessing(false);
-    setProgressText(null);
+    putReply(runRef.current, { role: 'assistant', content, editedFiles, runSessionId, originalFiles });
   };
 
   // A failed run's reply, with what was asked so "Try again" can resend it.
-  const addFailureMessage = (content: string) => {
-    const retry = lastRequestRef.current ?? undefined;
-    putMessages(runChatRef.current ?? currentSession, [newMessage({ role: 'assistant', content, retry })]);
-    setIsProcessing(false);
-    setProgressText(null);
+  const addFailureMessage = (content: string, run = runRef.current) => {
+    putReply(run, { role: 'assistant', content, retry: run ? { prompt: run.prompt, mode: run.mode } : undefined });
   };
 
   const handleRate = async (idx: number, rating: 'up' | 'down') => {
@@ -523,14 +543,9 @@ function RepositoryPageInner() {
     return conflicts;
   };
 
-  const addUserMessage = (content: string) => {
-    runChatRef.current = putMessages(currentSession, [newMessage({ role: 'user', content })]);
-  };
-
   const handleNewChat = () => {
     showChat(createNewSession());
     setInput('');
-    setIsProcessing(false);
     router.replace(`/repositories/${repositoryId}`);
   };
 
@@ -615,7 +630,6 @@ function RepositoryPageInner() {
 
   const submitPrompt = async (userText: string, runMode: Mode) => {
     if (!repository) return;
-    lastRequestRef.current = { prompt: userText, mode: runMode };
 
     if (runMode === 'editor') {
       // The agent works from what's on disk, so edits still awaiting review count as accepted once you ask for more.
@@ -625,11 +639,13 @@ function RepositoryPageInner() {
       }
     }
 
-    addUserMessage(userText);
-    setIsProcessing(true);
-    setProgressText(null);
-
     const newSessionId = `${runMode === 'ask' ? 'qa' : 'edit'}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const chat = putMessages(currentSessionRef.current, [
+      newMessage({ role: 'user', content: userText, run: { id: newSessionId, mode: runMode } }),
+    ]);
+    const run = { id: newSessionId, mode: runMode, prompt: userText, chat, askedAt: Date.now(), resumed: false };
+    runRef.current = run;
+    setProgressText(null);
     wasConnectedRef.current = false; // new run: don't inherit the last run's connection
     setSessionId(newSessionId);
     await new Promise(r => setTimeout(r, 500));
@@ -641,10 +657,11 @@ function RepositoryPageInner() {
         repository_id: repository.id,
         recursion_limit: 100,
         session_id: newSessionId,
+        chat_id: chat.id,
       });
     } catch (e: any) {
       // The API explains refusals the user can act on (rate limit, request too long); show those as they are.
-      addFailureMessage(userErrorMessage(e, 'Something went wrong. Please try again.'));
+      addFailureMessage(userErrorMessage(e, 'Something went wrong. Please try again.'), run);
     }
   };
 

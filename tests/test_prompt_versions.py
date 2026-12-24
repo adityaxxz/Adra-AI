@@ -34,7 +34,7 @@ def _renders() -> dict:
         "integrator": [P.integrator_prompt("FILES", "SUMMARY"),
                        P.integrator_prompt("FILES", "SUMMARY", "REFERENCE"),
                        P.integrator_prompt("FILES", "SUMMARY", new_project=True)],
-        "explainer": [P.explainer_prompt("QUESTION", "REPO")],
+        "explainer": [P.explainer_prompt("QUESTION", "REPO"), P.explainer_prompt("QUESTION", "REPO", "HISTORY")],
     }
 
 

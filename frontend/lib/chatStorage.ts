@@ -15,6 +15,7 @@ export interface ChatMessage {
   originalFiles?: Record<string, string | null>;   // pre-edit content (null = file is new); enables the diff + reject
   editReview?: Record<string, 'pending' | 'accepted' | 'rejected'>;   // missing path = still pending
   timestamp?: string;
+  run?: { id: string; mode: 'ask' | 'editor' };   // on a question: the backend session answering it
   runSessionId?: string;       // backend session that produced this reply; what a rating is sent against
   rating?: 'up' | 'down';      // the user's rating of that reply, once saved
   retry?: { prompt: string; mode: 'ask' | 'editor' };   // a failed run's request, resent by "Try again"
@@ -42,8 +43,14 @@ export function createNewSession(): ChatSession {
   return { id: `session_${randomId()}`, title: NEW_CHAT, messages: [] };
 }
 
-export function newMessage(message: Omit<ChatMessage, 'id' | 'timestamp'>): ChatMessage {
-  return { id: `msg_${randomId()}`, ...message, timestamp: new Date().toISOString() };
+export function newMessage(message: Omit<ChatMessage, 'id' | 'timestamp'>, id = `msg_${randomId()}`): ChatMessage {
+  return { id, ...message, timestamp: new Date().toISOString() };
+}
+
+/** The question still waiting for its reply, if the chat ends with one. */
+export function pendingQuestion(chat: ChatSession): ChatMessage | null {
+  const last = chat.messages[chat.messages.length - 1];
+  return last?.role === 'user' && last.run ? last : null;
 }
 
 /** The chat with `changed` added, or replacing the messages with the same id. The same object if nothing differs. */

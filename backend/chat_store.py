@@ -5,7 +5,7 @@ Two browsers can write to one chat at once: a save carries only the messages it 
 neither browser can overwrite what the other just wrote.
 """
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -13,6 +13,32 @@ from sqlalchemy.exc import IntegrityError
 from backend.db_models import Chat
 
 MAX_TITLE_CHARS = 200
+
+# What a follow-up question carries of its chat: up to about 800 tokens (4 characters each).
+HISTORY_EXCHANGES = 3
+HISTORY_QUESTION_CHARS = 300
+HISTORY_ANSWER_CHARS = 500
+HISTORY_LAST_ANSWER_CHARS = 1200    # "explain that" is nearly always about the latest one
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + " ..."
+
+
+def recent_history(messages: List[dict]) -> Tuple[str, str]:
+    """(the last answered questions with their answers, the latest of those questions), or two empty strings."""
+    exchanges = [
+        (asked["content"], reply["content"]) for asked, reply in zip(messages, messages[1:])
+        if asked.get("role") == "user" and reply.get("role") == "assistant" and not reply.get("retry")   # retry: it failed
+    ][-HISTORY_EXCHANGES:]
+    if not exchanges:
+        return "", ""
+    parts = []
+    for i, (question, answer) in enumerate(exchanges, start=1):
+        limit = HISTORY_LAST_ANSWER_CHARS if i == len(exchanges) else HISTORY_ANSWER_CHARS
+        parts.append(f"User: {_shorten(question, HISTORY_QUESTION_CHARS)}\nYou: {_shorten(answer, limit)}")
+    return "\n\n".join(parts), _shorten(exchanges[-1][0], HISTORY_QUESTION_CHARS)
 
 
 def merge_messages(stored: List[dict], incoming: List[dict]) -> List[dict]:

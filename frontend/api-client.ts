@@ -192,6 +192,7 @@ export const generationAPI = {
     repository_id?: string;
     recursion_limit?: number;
     session_id?: string;
+    chat_id?: string;   // the chat a question belongs to, so it can refer to what was said before
   }) => {
     const response = await api.post('/generate', data);
     return response.data;
