@@ -1,0 +1,55 @@
+"""No request may be read into memory before it is known to be small enough, signed in or not."""
+import httpx
+import pytest
+
+import backend.main as M
+from backend.auth import create_access_token
+
+MB = 1024 * 1024
+
+
+async def _send(method, path, megabytes, *, token=None, with_length=False):
+    """(status, megabytes the server read) of a request whose body never seems to end."""
+    read = 0
+
+    async def body():
+        nonlocal read
+        for _ in range(megabytes):
+            read += 1
+            yield b"a" * MB
+    headers = {"content-type": "application/json", **({"authorization": f"Bearer {token}"} if token else {}),
+               **({"content-length": str(megabytes * MB)} if with_length else {})}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=M.app, raise_app_exceptions=False), base_url="http://test") as c:
+        response = await c.request(method, path, content=body(), headers=headers)
+    return response.status_code, read, response
+
+
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/feedback"), ("POST", "/projects"), ("POST", "/generate"), ("POST", "/no-such-page"), ("PUT", "/repositories/r/chats/c"),
+])
+async def test_a_huge_request_from_anyone_is_refused_early(method, path):
+    status, read, response = await _send(method, path, 60)
+    assert read <= 3 and status in (404, 413)
+    status, read, response = await _send(method, path, 60, with_length=True)
+    assert (status, read) == (413, 0) and "too large" in response.json()["message"]
+
+
+@pytest.mark.parametrize("token", [None, "made-up", ""])
+async def test_only_a_real_login_gets_the_larger_limit(token):
+    assert (await _send("PUT", "/repositories/r/chats/c", 5, token=token, with_length=True))[0] == 413
+
+
+async def test_signed_in_requests_are_limited_per_route():
+    token = create_access_token({"sub": "u1"})
+    for method, path, limit in (("PUT", "/repositories/r/chats/c", M.MAX_CHAT_SAVE_BYTES), ("POST", "/repositories/r/edits/s/resolve", M.MAX_CHAT_SAVE_BYTES),
+                                ("POST", "/upload-folder", M.MAX_UPLOAD_BYTES)):
+        over = limit // MB + 2
+        assert (await _send(method, path, over, token=token, with_length=True))[:2] == (413, 0)
+    assert (await _send("POST", "/feedback", 2, token=token, with_length=True))[0] == 413, "the rest keep the small limit"
+
+
+async def test_ordinary_requests_and_browsers_errors_still_work():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=M.app), base_url="http://test") as c:
+        assert (await c.post("/feedback", json={"session_id": "s", "rating": "up"})).status_code in (401, 403)      # read, then asked to sign in
+        refused = await c.post("/feedback", content=b"a" * (2 * MB), headers={"origin": M._allowed_origins[0]})
+        assert refused.status_code == 413 and refused.headers["access-control-allow-origin"] == M._allowed_origins[0]

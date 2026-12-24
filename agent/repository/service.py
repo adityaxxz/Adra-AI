@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 MAX_CLONE_BYTES = int(os.getenv("MAX_CLONE_MB", "50")) * 1024 * 1024
 CLONE_TIMEOUT_SEC = int(os.getenv("CLONE_TIMEOUT_SEC", "120"))
+MAX_COUNTED_PIECES = 5_000   # far over any limit a budget sets; no need to count further
 
 
 class RepositoryRefused(Exception):
@@ -118,8 +119,14 @@ def index_repository(repo_path: str, collection_name: str = "repo_chunks", reset
         total = len(work)
         if budget:
             changed = {file.path for file, _ in work}
-            pieces = [chunk.file_path in changed for chunk in chunk_repository(files)]
-            budget.approve(len(pieces), sum(pieces))
+            pieces = needed = 0
+            for file in files:   # counted one file at a time: a repository over the limit is never held in memory whole
+                count = len(chunk_repository([file]))
+                pieces += count
+                needed += count if file.path in changed else 0
+                if pieces > MAX_COUNTED_PIECES:
+                    break
+            budget.approve(pieces, needed)
         if on_progress and total:
             on_progress(0, total)
 

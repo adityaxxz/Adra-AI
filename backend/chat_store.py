@@ -11,6 +11,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.db_models import Chat, Repository
+from backend.storage import flush_chat
 
 MAX_TITLE_CHARS = 200
 
@@ -88,6 +89,7 @@ async def save_chat(db, *, chat_id: str, user_id: str, repository_id: str, title
         last = chat.messages[-1].get("timestamp") if chat.messages else None
         chat.updated_at = _parse_time(last) or datetime.now(timezone.utc)
         try:
+            await flush_chat(db, user_id)
             await db.commit()
             return True
         except IntegrityError:

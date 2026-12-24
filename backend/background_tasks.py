@@ -10,7 +10,7 @@ import os
 # Add the parent directory to the path so we can import the agent modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agent.graph import project_generation_agent, repository_editing_agent, question_answering_agent
+from agent.graph import RunRefused, project_generation_agent, repository_editing_agent, question_answering_agent
 from agent.repository.service import RepositoryRefused, index_repository
 from backend.websocket_manager import ProgressReporter, manager
 from agent.guardrails import describe_redactions
@@ -64,7 +64,9 @@ def _user_message(exc: BaseException, *, editing: bool = False, generating: bool
     logs and in the result's `error` field; users get the kind of problem and what to do."""
     kind, _ = classify_rate_limit(exc)
     low = str(exc).lower()
-    if kind == "daily":
+    if isinstance(exc, RunRefused):
+        text = str(exc)
+    elif kind == "daily":
         text = "We've hit today's AI usage limit. Please try again later."
     elif kind == "rate" or "overloaded" in low or "503" in low:
         text = "Adra-AI is getting a lot of requests right now. Please try again in a minute."

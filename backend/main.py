@@ -43,10 +43,12 @@ from backend.background_tasks import task_manager, _indexing_message
 from backend.run_store import record_agent_run
 from backend.feedback_store import save_feedback
 from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_session, is_sampled
-from backend.guardrails import check_prompt, delete_sessions, enforce_rate_limit, request_allowance
+from backend.guardrails import check_prompt, delete_sessions, enforce_rate_limit, one_at_a_time, request_allowance
 from backend.edit_review import apply_review
 from backend.other_files import files_left_out, load_other_files, pack_other_files, save_other_files
+from backend.storage import CODE_FULL, code_is_full
 from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
+from backend.body_limit import BodyLimit
 from backend.chat_store import MAX_TITLE_CHARS, delete_chat, get_chat, list_chats, recent_chats, recent_history, rename_chat, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import IGNORE_DIRS, is_own_file, language_of
@@ -93,6 +95,23 @@ if "sslmode=require" in DATABASE_URL or "sslmode=prefer" in DATABASE_URL:
 # real events, and logged bound parameters - which included generated source and Q&A answers.
 engine = create_async_engine(DATABASE_URL, echo=False, pool_pre_ping=True, connect_args=_connect_args)
 async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+BUILD_FAILED = "Something went wrong while saving your project. Please try again."
+BUILD_TIMEOUT = timedelta(minutes=30)   # a build still going after this is taken to have died
+
+
+async def end_failed_run(session_id: str, project_id: Optional[str] = None) -> None:
+    """Record that a run is over although it could not save a result, so nothing waits for it and it can be tried again.
+    In its own database session: the run's own may be what failed. A project keeps the files it had."""
+    async with async_session() as db:
+        await db.execute(update(Session).where(Session.id == session_id, Session.is_active.is_(True)).values(
+            is_active=False, completed_at=datetime.now(timezone.utc),
+            result={"success": False, "error": "run did not finish", "user_message": "Something went wrong. Please try again."}))
+        if project_id:
+            await db.execute(update(Project).where(Project.id == project_id, Project.status == ProjectStatus.IN_PROGRESS)
+                             .values(status=ProjectStatus.FAILED, error_message=BUILD_FAILED))
+        await db.commit()
 
 
 ORPHANED_RUN_ERROR = "Run was interrupted by a server restart. Please try again."
@@ -196,6 +215,26 @@ from agent.logging_config import configure_logging
 configure_logging(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# The browser checks these first, for a quick answer (frontend/lib/folder.ts); keep the two in step.
+MAX_UPLOAD_FILES = int(os.getenv("MAX_UPLOAD_FILES", "1000"))
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "25")) * 1024 * 1024
+MAX_CHAT_SAVE_BYTES = 10 * 1024 * 1024   # an edit's reply carries each file before and after
+
+
+def _signed_in(token: str) -> bool:
+    try:
+        return bool(verify_token(token).get("sub"))
+    except HTTPException:
+        return False
+
+
+# Added before CORS, so that a refusal still carries the headers the browser needs to read it
+app.add_middleware(BodyLimit, signed_in=_signed_in, larger={
+    ("POST", r"/upload-folder"): MAX_UPLOAD_BYTES + MAX_UPLOAD_FILES * 1024,   # each file adds up to about 1 KB of headers
+    ("PUT", r"/repositories/[^/]+/chats/[^/]+"): MAX_CHAT_SAVE_BYTES,
+    ("POST", r"/repositories/[^/]+/edits/[^/]+/resolve"): MAX_CHAT_SAVE_BYTES,
+})
+
 # CORS middleware
 # Read allowed origins from env so production locks to the Vercel domain.
 # ALLOWED_ORIGINS takes precedence (comma-separated list); falls back to FRONTEND_URL.
@@ -287,6 +326,8 @@ class ChatRenameRequest(BaseModel):
     origin: Optional[str] = None
 
 
+RECURSION_LIMIT = 100   # steps one run may take: far more than MAX_FILES_PER_RUN files need
+
 # The browser names each run, so it can open the run's WebSocket before starting it. Never use the name in a file path.
 SESSION_ID = {"pattern": r"^[A-Za-z0-9_-]+$", "max_length": 100}
 
@@ -296,7 +337,6 @@ class GenerationRequest(BaseModel):
     mode: SessionMode = SessionMode.GENERATION
     project_id: Optional[str] = None
     repository_id: Optional[str] = None
-    recursion_limit: int = 100
     session_id: Optional[str] = Field(default=None, **SESSION_ID)
     chat_id: Optional[str] = None     # the chat a question belongs to, so it can refer to what was said before
 
@@ -457,6 +497,7 @@ async def create_project(
     user_email = current_user.get("email", "").lower()
     db_user = None
     if user_email not in ADMIN_EMAILS:
+        await one_at_a_time(db, current_user["sub"])
         result = await db.execute(select(User).where(User.id == current_user["sub"]))
         db_user = result.scalar_one_or_none()
         if db_user and db_user.projects_created_count >= 1:
@@ -544,6 +585,11 @@ async def get_project(
             detail="Project not found"
         )
     
+    if project.status == ProjectStatus.IN_PROGRESS and _build_died(project):
+        project.status, project.error_message = ProjectStatus.FAILED, "This build took too long and was stopped. Please try again."
+        await db.commit()
+        await db.refresh(project)
+
     return {
         "id": project.id,
         "name": project.name,
@@ -566,11 +612,15 @@ def _may_edit_prompt(project: Project, current_user: dict) -> bool:
     return project.prompt_edits < 1 or current_user.get("email", "").lower() in ADMIN_EMAILS
 
 
+def _build_died(project: Project) -> bool:
+    return project.started_at is not None and datetime.now(timezone.utc) - project.started_at > BUILD_TIMEOUT
+
+
 async def _claim_build(db: AsyncSession, project_id: str, prompt: str, current_user: dict) -> None:
     """Mark a project as being built from `prompt`, saving the prompt if it was edited. The caller commits, so nothing
     changes (and no edit is used up) unless the build really starts."""
     project = (await db.execute(select(Project).where(Project.id == project_id).with_for_update())).scalar_one()
-    if project.status == ProjectStatus.IN_PROGRESS:
+    if project.status == ProjectStatus.IN_PROGRESS and not _build_died(project):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This project is already being built.")
     if prompt.strip() != project.prompt.strip():
         if not _may_edit_prompt(project, current_user):
@@ -760,6 +810,18 @@ async def download_project(
 # Repositories Endpoints
 # =========================
 
+async def _check_may_add(db: AsyncSession, current_user: dict, provider: Literal["github", "local"]) -> None:
+    """Refuse another repository over the account's limit, or when there is no room left for its code."""
+    if current_user.get("email", "").lower() not in ADMIN_EMAILS:
+        providers = (await db.execute(select(Repository.provider).where(Repository.user_id == current_user["sub"]))).scalars().all()
+        if provider == "local" and "local" in providers:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Limit exceeded: Non-admin users are only allowed 1 local repository upload.")
+        if provider == "github" and any(p not in ("local", "generated") for p in providers):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Limit exceeded: Non-admin users are only allowed 1 GitHub repository.")
+    if await code_is_full(db):
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, CODE_FULL)   # the page shows 4xx messages
+
+
 @app.post("/repositories", response_model=dict)
 # @limiter.limit(RATE_LIMITS["api"])  # TEMPORARILY DISABLED FOR TESTING
 async def create_repository(
@@ -775,20 +837,8 @@ async def create_repository(
             detail="Please enter a GitHub repository URL, like https://github.com/username/repository."
         )
 
-    # Enforce limit of 1 GitHub repo for non-admin users (/upload-folder has its own limit)
-    user_email = current_user.get("email", "").lower()
-    if user_email not in ADMIN_EMAILS:
-        stmt = select(func.count(Repository.id)).where(
-            Repository.user_id == current_user["sub"],
-            Repository.provider.notin_(["local", "generated"])
-        )
-        result = await db.execute(stmt)
-        github_count = result.scalar()
-        if github_count >= 1:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Limit exceeded: Non-admin users are only allowed 1 GitHub repository."
-            )
+    await one_at_a_time(db, current_user["sub"])
+    await _check_may_add(db, current_user, "github")
 
     repo_id = str(uuid.uuid4())
     collection_name = f"repo_{repo_id.replace('-', '_')}"
@@ -1212,11 +1262,6 @@ async def delete_repository(
         )
 
 
-# The browser checks these first, for a quick answer (frontend/lib/folder.ts); keep the two in step.
-MAX_UPLOAD_FILES = int(os.getenv("MAX_UPLOAD_FILES", "1000"))
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "25")) * 1024 * 1024
-
-
 @app.post("/upload-folder")
 async def upload_folder(
     request: Request,
@@ -1224,20 +1269,7 @@ async def upload_folder(
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local folder and create a repository."""
-    # Enforce limit of 1 local repo for non-admin users
-    user_email = current_user.get("email", "").lower()
-    if user_email not in ADMIN_EMAILS:
-        stmt = select(func.count(Repository.id)).where(
-            Repository.user_id == current_user["sub"],
-            Repository.provider == "local"
-        )
-        result = await db.execute(stmt)
-        local_count = result.scalar()
-        if local_count >= 1:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Limit exceeded: Non-admin users are only allowed 1 local repository upload."
-            )
+    await _check_may_add(db, current_user, "local")   # again below, when it is saved: this one is so nothing is sent in vain
 
     # Read by hand rather than as parameters, so an oversized upload is refused before it is received.
     too_large = HTTPException(
@@ -1306,6 +1338,8 @@ async def upload_folder(
             files=files_snapshot,
         )
         
+        await one_at_a_time(db, current_user["sub"])
+        await _check_may_add(db, current_user, "local")
         db.add(repository)
         await db.flush()
         await save_other_files(db, repo_id, *await asyncio.to_thread(pack_other_files, upload_dir, files_snapshot))
@@ -1359,7 +1393,6 @@ async def restore_repository(db: AsyncSession, repository: Repository) -> Option
 
 # Every page keeps a socket open at /ws/chats; a change made in one browser is announced on it to the user's others.
 CHATS_CHANNEL = "chats"
-MAX_CHAT_SAVE_BYTES = 10 * 1024 * 1024   # an edit's reply carries each file before and after
 
 
 async def _own_repository(repository_id: str, current_user: dict, db: AsyncSession) -> str:
@@ -1583,19 +1616,25 @@ async def _run_generation_task(
 
         except Exception as e:
             logger.error(f"Background generation task failed: {e}", exc_info=True)
-            result = await db.execute(select(Session).where(Session.id == session_id))
-            db_session = result.scalar_one_or_none()
-            if db_session:
-                db_session.result = {
-                    "success": False, "error": str(e),
-                    "user_message": "Something went wrong. Please try again.",
-                }
-                db_session.is_active = False
-                db_session.completed_at = datetime.utcnow()
-                await db.commit()
+            await db.rollback()
+            await end_failed_run(session_id, project_id if mode == SessionMode.GENERATION else None)
+            await manager.broadcast_error(session_id, "Something went wrong. Please try again.")
         finally:
             manager.release_session(session_id)
             await save_usage(db)
+
+
+async def _repository_folder(db: AsyncSession, repository: Repository) -> str:
+    """The folder with the repository's files, put back or cloned if they aren't there."""
+    path = await restore_repository(db, repository)
+    if path:
+        return path
+    from agent.repository.service import clone_dir_for, clone_github_repo
+    try:
+        return await asyncio.to_thread(clone_github_repo, repository.url or "", clone_dir_for(repository.id))
+    except Exception as e:
+        logger.error(f"Failed to clone repository: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_indexing_message(e))
 
 
 @app.post("/generate")
@@ -1612,6 +1651,10 @@ async def start_generation(
     immediately - see `_run_generation_task` for why."""
     # §3.1 guardrails: refuse oversized requests, and cap each user's agent runs per hour/day (backend/guardrails.py).
     check_prompt(request.prompt)
+    if request.mode == SessionMode.GENERATION and not request.project_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A build needs a project")
+    if request.mode != SessionMode.GENERATION and not request.repository_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a repository first")
     await enforce_rate_limit(db, current_user["sub"])
 
     # Agents may only run on the user's own project or repository. Checked before anything is saved, because
@@ -1642,114 +1685,26 @@ async def start_generation(
     db.add(db_session)
     await db.commit()
 
-    # Where a generation run writes. Only generation needs the folder, and the root is
-    # set by the worker for its own run - setting it here repointed any run already
-    # writing in another thread.
-    # Named by the server: a run saves every file it finds in there to the user's project.
-    project_root = f"./generated_projects/{uuid.uuid4()}"
-    if request.mode == SessionMode.GENERATION:
-        os.makedirs(project_root, exist_ok=True)
-
-    repo_path = None
-    collection_name = None
-
-    # Resolve inputs based on mode
-    if request.mode == SessionMode.EDITING:
-        if not request.repository_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Repository ID required for editing mode"
-            )
-
-        result = await db.execute(
-            select(Repository).where(Repository.id == request.repository_id)
-        )
-        repository = result.scalar_one_or_none()
-
-        if not repository:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Repository not found"
-            )
-
-        await restore_repository(db, repository)
-
-        # Determine repo path - prioritize local path for local repos
-        if repository.local_path:
-            repo_path = repository.local_path
-        elif repository.url:
-            # Clone GitHub repositories to local path if needed
-            if repository.url.startswith('http'):
-                from agent.repository.service import clone_github_repo, clone_dir_for
-                local_repo_path = clone_dir_for(repository.id)
-                # Ensure temp_repos directory exists
-                os.makedirs("./temp_repos", exist_ok=True)
-                try:
-                    repo_path = await asyncio.to_thread(clone_github_repo, repository.url, local_repo_path)
-                    logger.info(f"Cloned repository to: {repo_path}")
-                except Exception as e:
-                    logger.error(f"Failed to clone repository: {e}", exc_info=True)
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail=f"Failed to clone repository: {str(e)}"
-                    )
-            else:
-                repo_path = repository.url
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Repository URL or local path must be provided"
-            )
-        collection_name = repository.collection_name
-
-    elif request.mode == SessionMode.QUESTION_ANSWERING:
-        if not request.repository_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Repository ID required for question answering mode"
-            )
-
-        result = await db.execute(
-            select(Repository).where(Repository.id == request.repository_id)
-        )
-        repository = result.scalar_one_or_none()
-
-        if not repository:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Repository not found"
-            )
-
-        # Determine repo path - prioritize local path for local repos
-        if repository.local_path:
-            repo_path = repository.local_path
-        elif repository.url:
-            # Clone GitHub repositories to local path if needed
-            if repository.url.startswith('http'):
-                from agent.repository.service import clone_github_repo, clone_dir_for
-                local_repo_path = clone_dir_for(repository.id)
-                try:
-                    repo_path = await asyncio.to_thread(clone_github_repo, repository.url, local_repo_path)
-                except Exception as e:
-                    logger.error(f"Failed to clone repository: {e}", exc_info=True)
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail=f"Failed to clone repository: {str(e)}"
-                    )
-            else:
-                repo_path = repository.url
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Repository URL or local path must be provided"
-            )
-        collection_name = repository.collection_name
-
+    project_root = repo_path = collection_name = None
     history = previous_question = ""
-    if request.mode == SessionMode.QUESTION_ANSWERING and request.chat_id:
-        chat = await get_chat(db, chat_id=request.chat_id, user_id=current_user["sub"], repository_id=request.repository_id)
-        if chat:
-            history, previous_question = recent_history(chat.messages)
+    try:
+        if request.mode == SessionMode.GENERATION:
+            # Where the run writes. Named by the server: a run saves every file it finds in there to the user's project.
+            # The run's own worker sets it as the root; setting it here repointed any run already writing.
+            project_root = f"./generated_projects/{uuid.uuid4()}"
+            os.makedirs(project_root)
+        else:
+            repository = (await db.execute(select(Repository).where(Repository.id == request.repository_id))).scalar_one()
+            collection_name = repository.collection_name
+            if request.mode == SessionMode.EDITING:   # a question only reads the search index
+                repo_path = await _repository_folder(db, repository)
+            elif request.chat_id:
+                chat = await get_chat(db, chat_id=request.chat_id, user_id=current_user["sub"], repository_id=request.repository_id)
+                if chat:
+                    history, previous_question = recent_history(chat.messages)
+    except Exception:
+        await end_failed_run(session_id, request.project_id)
+        raise
 
     # The new Session row above already proves the id is unused; this makes its frames go to this user only.
     manager.claim_session(session_id, current_user["sub"])
@@ -1763,7 +1718,7 @@ async def start_generation(
         repository_id=request.repository_id,
         repo_path=repo_path,
         collection_name=collection_name,
-        recursion_limit=request.recursion_limit,
+        recursion_limit=RECURSION_LIMIT,
         history=history,
         previous_question=previous_question,
     )

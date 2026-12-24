@@ -4,7 +4,7 @@ import re
 import logging
 from typing import Optional
 from langsmith import traceable
-from agent.prompts import planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, explainer_prompt
+from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, explainer_prompt
 from agent.repository.service import search_repository
 from agent.state import Plan, TaskPlan, Architect, EditPlan, CoderState, CoderOutput, IntegrationResult
 from langgraph.constants import START, END
@@ -23,6 +23,17 @@ SHORT_QUESTION_WORDS = 12
 
 # How the Explainer says "this is a change, not a question" (see explainer_prompt), whatever markdown it puts around it.
 EDIT_REQUEST = re.compile(r"^[\s`*]*\[EDIT_REQUEST\][\s`*:]*")
+
+class RunRefused(Exception):
+    """A request over one of the limits. The message is written for the user and shown as it is."""
+
+
+def _check_size(files: int, what: str) -> None:
+    """Refuse before the calls that write the files are made: there is one per file."""
+    if files > MAX_FILES_PER_RUN:
+        raise RunRefused(f"{what} {files} files, and the limit is {MAX_FILES_PER_RUN} at a time. "
+                         "Please ask for a smaller part first, then the rest.")
+
 
 # The coder and integrator return COMPLETE files, so they must see the whole file they
 # rewrite: a cut-off view comes back as a cut-off file, silently dropping everything
@@ -166,6 +177,7 @@ def planner_agent(state: dict) -> dict:
         session_id=session_id,
     )
 
+    _check_size(len(res.files), "This app needs")
     return _carry(state, plan=res)
 
 
@@ -175,6 +187,7 @@ def architect_agent(state: dict) -> dict:
     plan: Plan = state["plan"]
     report_progress(f"Designing the files for {plan.name}")
     res = structured_invoke(TaskPlan, architect_prompt(plan), agent="architect", session_id=state.get("session_id"))
+    _check_size(len(res.steps), "This app needs")
     res.plan = plan
     return _carry(state, task_plan=res)
 
@@ -227,6 +240,7 @@ def edit_planner_agent(state: dict) -> dict:
             duplicate.task_description += f"\n{edit.change_description}"
             continue
         steps.append(Architect(filepath=filepath, task_description=edit.change_description))
+    _check_size(len(steps), "This change touches")
     task_plan = TaskPlan(steps=steps)
     task_plan.edit_summary = res.summary
 

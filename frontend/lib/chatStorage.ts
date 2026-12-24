@@ -6,6 +6,8 @@
  * and a save that fails (offline, server restarting) is kept there and uploaded later the same way.
  */
 import { chatsAPI } from '../api-client';
+import { userErrorMessage } from './apiError';
+import { toast } from './toast';
 
 export interface ChatMessage {
   id: string;
@@ -159,7 +161,9 @@ export function saveMessages(repoId: string, chat: ChatSession, changed: ChatMes
   saving = saving.then(async () => {
     try {
       await chatsAPI.save(repoId, chat.id, { title: chat.title, messages: changed, origin: TAB_ID });
-    } catch {
+    } catch (e: any) {
+      // Refused, not unreachable (their chats are full): say so, or it would only be missing in their other browsers
+      if (e?.response?.status === 413) toast(userErrorMessage(e, 'This message could not be saved to your account.'));
       const local = readLocal(repoId);
       const kept = local.find(c => c.id === chat.id) ?? chat;
       writeLocal(repoId, [withMessages(kept, changed), ...local.filter(c => c.id !== chat.id)]);

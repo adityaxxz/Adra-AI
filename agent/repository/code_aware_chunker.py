@@ -1,6 +1,8 @@
 import re
 import ast
-from typing import List, Optional, Set
+from bisect import bisect_right
+from collections import defaultdict
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 from langchain_text_splitters import Language, RecursiveCharacterTextSplitter
 from agent.repository.models import CodeChunk, RepositoryFile
 from agent.repository.file_hash import generate_file_hash, generate_chunk_hash
@@ -8,6 +10,11 @@ from agent.repository.file_hash import generate_file_hash, generate_chunk_hash
 
 # Files with <= this many lines get a whole-file chunk in addition to structural chunks
 WHOLE_FILE_THRESHOLD = 80
+
+# Repositories are untrusted, and the server indexes them for everyone: no file may take long or much memory to split.
+MAX_FILE_CHARS = 400_000     # a larger file is data, not code to ask about: kept in the repository, not indexed
+MAX_PIECE_CHARS = 4_000      # a longer function or section is cut up; the embedding model reads only about this much
+MAX_OVERLAP = 8              # nested sections repeat their text; past this many times the file's size, cut it plainly
 
 # Languages the splitter knows where to cut (class, function, ...). The rest are cut at blank lines, then lines.
 SPLITTER_LANGUAGES = {language.value for language in Language}
@@ -17,6 +24,47 @@ def is_generated(path: str) -> bool:
     """Lock files and minified code: large, and no help in answering a question. Kept in the repository, not indexed."""
     name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
     return name in ("package-lock.json", "pnpm-lock.yaml") or name.endswith((".min.js", ".min.css"))
+
+
+class _TooRepetitive(Exception):
+    """The pieces repeat the file's text more than MAX_OVERLAP times."""
+
+
+class _Pieces(list):
+    """The pieces of one file. Adding refuses as soon as they hold too much text in total."""
+
+    def __init__(self, content: str):
+        super().__init__()
+        self.left = MAX_OVERLAP * len(content) + 10_000
+
+    def append(self, chunk: CodeChunk) -> None:
+        self.left -= len(chunk.content)
+        if self.left < 0:
+            raise _TooRepetitive
+        super().append(chunk)
+
+
+def _line_counter(content: str) -> Callable[[int], int]:
+    """A function giving the line (from 0) of a position in `content`."""
+    newlines = [match.start() for match in re.finditer("\n", content)]
+    return lambda position: bisect_right(newlines, position - 1)
+
+
+_CSS_AT_RULE = re.compile(r"@\w")
+_CSS_RULE = re.compile(r"[^{}@]")
+
+
+def _css_blocks(content: str, start: re.Pattern) -> Iterator[Tuple[int, int, int]]:
+    """(start, position of "{", end) of each `selector { ... }` whose selector begins with `start`. One pass: a single
+    pattern for the whole block tried every position again when a brace was missing, and froze the server on 100 KB."""
+    match = start.search(content)
+    while match:
+        opening = content.find("{", match.end())
+        closing = content.find("}", opening + 1) if opening != -1 else -1
+        if closing == -1:
+            return
+        yield match.start(), opening, closing + 1
+        match = start.search(content, closing + 1)
 
 
 class CodeAwareChunker:
@@ -29,26 +77,15 @@ class CodeAwareChunker:
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
         )
+        self.part_splitter = RecursiveCharacterTextSplitter(chunk_size=MAX_PIECE_CHARS, chunk_overlap=chunk_overlap)
 
     def chunk_file(self, file: RepositoryFile) -> List[CodeChunk]:
         """Chunk a file based on its language using code-aware strategies."""
-        if is_generated(file.path):
+        if is_generated(file.path) or len(file.content) > MAX_FILE_CHARS:
             return []
-        language = file.language.lower()
-
-        if language == "python":
-            chunks = self._chunk_python(file)
-        elif language in ["javascript", "typescript"]:
-            chunks = self._chunk_js_ts(file)
-        elif language == "markdown":
-            chunks = self._chunk_markdown(file)
-        elif language == "html":
-            chunks = self._chunk_html(file)
-        elif language == "css":
-            chunks = self._chunk_css(file)
-        elif language == "json":
-            chunks = self._chunk_json(file)
-        else:
+        try:
+            chunks = self._chunk_by_language(file)
+        except (_TooRepetitive, RecursionError, MemoryError):   # the last two: nested too deeply for Python's parsers
             chunks = self._chunk_generic(file)
 
         # For small files, always add a whole-file chunk so nothing slips through
@@ -76,15 +113,31 @@ class CodeAwareChunker:
         for chunk in chunks:
             if chunk.chunk_id not in seen and chunk.content.strip():
                 seen.add(chunk.chunk_id)
-                unique_chunks.append(chunk)
+                unique_chunks.extend(self._parts(chunk))
 
         return unique_chunks
+
+    def _chunk_by_language(self, file: RepositoryFile) -> List[CodeChunk]:
+        split = {
+            "python": self._chunk_python, "javascript": self._chunk_js_ts, "typescript": self._chunk_js_ts,
+            "markdown": self._chunk_markdown, "html": self._chunk_html, "css": self._chunk_css, "json": self._chunk_json,
+        }.get(file.language.lower(), self._chunk_generic)
+        return split(file)
+
+    def _parts(self, chunk: CodeChunk) -> List[CodeChunk]:
+        """The chunk itself, or its parts if it is too long to be found and read as one."""
+        if len(chunk.content) <= MAX_PIECE_CHARS:
+            return [chunk]
+        return [
+            chunk.model_copy(update={"chunk_id": f"{chunk.chunk_id}:part{n}", "content": part, "chunk_hash": generate_chunk_hash(part)})
+            for n, part in enumerate(self.part_splitter.split_text(chunk.content)) if part.strip()
+        ]
 
     # ─── Python ────────────────────────────────────────────────────────────────
 
     def _chunk_python(self, file: RepositoryFile) -> List[CodeChunk]:
         """Python-specific chunking using AST parsing."""
-        chunks: List[CodeChunk] = []
+        chunks = _Pieces(file.content)
         lines = file.content.splitlines()
         file_hash = generate_file_hash(file.content)
 
@@ -210,9 +263,11 @@ class CodeAwareChunker:
 
     def _chunk_js_ts(self, file: RepositoryFile) -> List[CodeChunk]:
         """JavaScript/TypeScript chunking with full body extraction via brace matching."""
-        chunks: List[CodeChunk] = []
+        chunks = _Pieces(file.content)
         lines = file.content.splitlines()
         file_hash = generate_file_hash(file.content)
+
+        line_of = _line_counter(file.content)
 
         # 1. Imports (ES6 and CommonJS)
         import_lines: List[str] = []
@@ -245,11 +300,12 @@ class CodeAwareChunker:
 
         # 2. Module-level constants/variables (not inside functions/classes)
         const_pattern = re.compile(
-            r"^(?:const|let|var)\s+(\w+)\s*=\s*(?!(?:async\s*)?\(?[\w,\s]*\)?\s*=>|function)",
+            # The repeats are bounded: unbounded ones retried every split of a long run of spaces
+            r"^(?:const|let|var)\s+(\w+)\s*=\s{0,40}(?!(?:async\s{0,40})?\(?[\w,\s]{0,400}\)?\s{0,40}=>|function)",
             re.MULTILINE,
         )
         for match in const_pattern.finditer(file.content):
-            line_no = file.content[: match.start()].count("\n")
+            line_no = line_of(match.start())
             # Only include if line doesn't look like an arrow function or class
             line_content = lines[line_no] if line_no < len(lines) else ""
             # Collect the whole statement until semicolon or next blank line
@@ -277,7 +333,7 @@ class CodeAwareChunker:
         )
         for match in func_decl_pattern.finditer(file.content):
             func_name = match.group(1)
-            line_no = file.content[: match.start()].count("\n")
+            line_no = line_of(match.start())
             body_lines, end_line_no = self._extract_js_block(lines, line_no)
             if body_lines:
                 chunks.append(
@@ -302,7 +358,7 @@ class CodeAwareChunker:
         )
         for match in arrow_pattern.finditer(file.content):
             func_name = match.group(1)
-            line_no = file.content[: match.start()].count("\n")
+            line_no = line_of(match.start())
             body_lines, end_line_no = self._extract_js_block(lines, line_no)
             if body_lines:
                 chunks.append(
@@ -326,7 +382,7 @@ class CodeAwareChunker:
         )
         for match in class_pattern.finditer(file.content):
             class_name = match.group(1)
-            line_no = file.content[: match.start()].count("\n")
+            line_no = line_of(match.start())
             body_lines, end_line_no = self._extract_js_block(lines, line_no)
             if body_lines:
                 chunks.append(
@@ -386,7 +442,7 @@ class CodeAwareChunker:
 
     def _chunk_html(self, file: RepositoryFile) -> List[CodeChunk]:
         """HTML chunking: head section, body sections, script/style blocks."""
-        chunks: List[CodeChunk] = []
+        chunks = _Pieces(file.content)
         file_hash = generate_file_hash(file.content)
         lines = file.content.splitlines()
 
@@ -400,35 +456,32 @@ class CodeAwareChunker:
             re.IGNORECASE,
         )
 
-        open_stack: List[tuple] = []  # (tag, line_no)
+        open_lines: Dict[str, List[int]] = defaultdict(list)   # tag -> lines where it was opened and not yet closed
 
         for i, line in enumerate(lines):
             for m in section_pattern.finditer(line):
-                open_stack.append((m.group(1).lower(), i))
+                open_lines[m.group(1).lower()].append(i)
 
             for m in close_pattern.finditer(line):
                 tag = m.group(1).lower()
-                # Find matching open
-                for j in range(len(open_stack) - 1, -1, -1):
-                    if open_stack[j][0] == tag:
-                        start_line = open_stack[j][1]
-                        block = "\n".join(lines[start_line : i + 1])
-                        if block.strip():
-                            chunks.append(
-                                CodeChunk(
-                                    chunk_id=f"{file.path}:html:{tag}:{start_line}",
-                                    file_path=file.path,
-                                    language=file.language,
-                                    chunk_type=tag,
-                                    start_line=start_line + 1,
-                                    end_line=i + 1,
-                                    content=block,
-                                    file_hash=file_hash,
-                                    chunk_hash=generate_chunk_hash(block),
-                                )
-                            )
-                        open_stack.pop(j)
-                        break
+                if not open_lines[tag]:
+                    continue
+                start_line = open_lines[tag].pop()
+                block = "\n".join(lines[start_line : i + 1])
+                if block.strip():
+                    chunks.append(
+                        CodeChunk(
+                            chunk_id=f"{file.path}:html:{tag}:{start_line}",
+                            file_path=file.path,
+                            language=file.language,
+                            chunk_type=tag,
+                            start_line=start_line + 1,
+                            end_line=i + 1,
+                            content=block,
+                            file_hash=file_hash,
+                            chunk_hash=generate_chunk_hash(block),
+                        )
+                    )
 
         return chunks if chunks else self._chunk_generic(file)
 
@@ -436,39 +489,33 @@ class CodeAwareChunker:
 
     def _chunk_css(self, file: RepositoryFile) -> List[CodeChunk]:
         """CSS chunking: each rule block as a chunk."""
-        chunks: List[CodeChunk] = []
+        chunks = _Pieces(file.content)
         file_hash = generate_file_hash(file.content)
         lines = file.content.splitlines()
 
-        # Match CSS rule blocks: selector { ... }
-        rule_pattern = re.compile(r"([^{}@][^{]*)\{([^}]*)\}", re.DOTALL)
-        at_rule_pattern = re.compile(r"(@\w+[^{]*)\{([^}]*)\}", re.DOTALL)
+        line_of = _line_counter(file.content)
 
-        def add_rule_chunks(pattern: re.Pattern, chunk_type: str) -> None:
-            for match in pattern.finditer(file.content):
-                selector = match.group(1).strip()
+        for pattern, chunk_type in ((_CSS_AT_RULE, "at_rule"), (_CSS_RULE, "css_rule")):
+            for start, opening, end in _css_blocks(file.content, pattern):
+                selector = file.content[start:opening].strip()
                 if not selector:
                     continue
-                start_line = file.content[: match.start()].count("\n")
-                end_line = file.content[: match.end()].count("\n")
+                block = file.content[start:end].strip()
                 safe_selector = re.sub(r"[^\w\s-]", "_", selector)[:40]
                 chunks.append(
                     CodeChunk(
-                        chunk_id=f"{file.path}:{chunk_type}:{safe_selector}:{start_line}",
+                        chunk_id=f"{file.path}:{chunk_type}:{safe_selector}:{line_of(start)}",
                         file_path=file.path,
                         language=file.language,
                         chunk_type=chunk_type,
-                        start_line=start_line + 1,
-                        end_line=end_line + 1,
-                        content=match.group(0).strip(),
+                        start_line=line_of(start) + 1,
+                        end_line=line_of(end) + 1,
+                        content=block,
                         function_name=selector,
                         file_hash=file_hash,
-                        chunk_hash=generate_chunk_hash(match.group(0).strip()),
+                        chunk_hash=generate_chunk_hash(block),
                     )
                 )
-
-        add_rule_chunks(at_rule_pattern, "at_rule")
-        add_rule_chunks(rule_pattern, "css_rule")
 
         return chunks if chunks else self._chunk_generic(file)
 
@@ -478,7 +525,7 @@ class CodeAwareChunker:
         """JSON chunking: top-level keys as separate chunks."""
         import json
 
-        chunks: List[CodeChunk] = []
+        chunks = _Pieces(file.content)
         file_hash = generate_file_hash(file.content)
 
         try:
@@ -512,7 +559,7 @@ class CodeAwareChunker:
 
     def _chunk_markdown(self, file: RepositoryFile) -> List[CodeChunk]:
         """Markdown chunking based on headings."""
-        chunks: List[CodeChunk] = []
+        chunks = _Pieces(file.content)
         file_hash = generate_file_hash(file.content)
         lines = file.content.splitlines()
 

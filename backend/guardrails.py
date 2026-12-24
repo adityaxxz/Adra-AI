@@ -12,7 +12,7 @@ from typing import Optional
 from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select
 
-from backend.db_models import Session
+from backend.db_models import Session, User
 
 MAX_PROMPT_CHARS = int(os.getenv("MAX_PROMPT_CHARS", "8000"))
 # Everyone shares Groq's 100 requests a day (free tier): a question uses 1, an edit at least 3, a new project more.
@@ -38,10 +38,18 @@ def wait_text(seconds: float) -> str:
     return f"{hours} hour{'s' if hours != 1 else ''}"
 
 
+async def one_at_a_time(db, user_id: str) -> None:
+    """Make this user's other requests wait here until the current transaction ends. Every "count, then add one" needs
+    it: without it, requests sent together all count before any of them is saved, and all pass."""
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
+
+
 async def enforce_rate_limit(db, user_id: str, *, per_hour: Optional[int] = None, per_day: Optional[int] = None,
                              now: Optional[datetime] = None) -> None:
     """Raise 429 (with Retry-After) if the user already made `per_hour` agent requests in the last hour or `per_day` in
-    the last 24 hours. Sliding windows: a slot frees up exactly one hour/day after the request that used it."""
+    the last 24 hours. Sliding windows: a slot frees up exactly one hour/day after the request that used it.
+    Save the request in the same transaction (see `one_at_a_time`)."""
+    await one_at_a_time(db, user_id)
     now = now or datetime.now(timezone.utc)
     windows = ((timedelta(hours=1), LIMIT_PER_HOUR if per_hour is None else per_hour, "hour"),
                (timedelta(days=1), LIMIT_PER_DAY if per_day is None else per_day, "day"))

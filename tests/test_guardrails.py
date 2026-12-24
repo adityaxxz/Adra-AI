@@ -132,7 +132,7 @@ async def test_generate_refuses_a_user_over_the_limit_with_429(client, db_sessio
         for i in range(2):
             db.add(Session(id=f"recent-{i}", user_id="u1", mode=SessionMode.QUESTION_ANSWERING, messages=[], is_active=False))
         await db.commit()
-    r = await client.post("/generate", json={"prompt": "hello", "mode": "generation"})
+    r = await client.post("/generate", json={"prompt": "hello", "mode": "generation", "project_id": "p1"})
     assert r.status_code == 429 and "2 requests per hour" in r.json()["message"]
     assert int(r.headers["retry-after"]) > 0, "the shared error handler must keep the Retry-After header"
     assert await _count_sessions(db_session_maker) == 2

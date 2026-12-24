@@ -1,9 +1,14 @@
 
+import os
+
+# A run makes one AI call per file, and everyone shares the day's calls (100 on Groq's free tier).
+MAX_FILES_PER_RUN = int(os.getenv("MAX_FILES_PER_RUN", "15"))
+
 # Phase 4 "Version prompts": bump a prompt's number whenever you change what it sends to the model (its text, or a shared
 # piece it uses such as UNTRUSTED_NOTICE). Every saved run and eval report records these, so a score can be traced to
 # the prompt versions that produced it. tests/test_prompt_versions.py fails if a prompt changes without a bump.
 PROMPT_VERSIONS = {
-    "planner": 1,
+    "planner": 2,
     "edit_planner": 1,
     "architect": 1,
     "coder": 1,
@@ -51,6 +56,9 @@ def planner_prompt(user_prompt: str) -> str:
         DEPENDENCY MANIFEST: if the project uses any third-party package, the plan's files MUST include the manifest
         that declares them: requirements.txt for Python, package.json for JavaScript/Node. A project that uses only
         the standard library (or only browser APIs) needs none.
+
+        SIZE LIMIT: plan at most {MAX_FILES_PER_RUN} files in total. If the full request needs more, plan the smallest
+        version that works on its own.
         """
     return PLANNER_PROMPT
 
