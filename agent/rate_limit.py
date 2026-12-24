@@ -38,6 +38,18 @@ def classify_rate_limit(error: BaseException) -> tuple[str, float]:
     return "rate", wait
 
 
+def is_too_large(error: BaseException) -> bool:
+    """One request over the provider's limit (Groq's free tier: 8,000 tokens a minute). Sending it again can't help."""
+    return getattr(error, "status_code", None) == 413 or "request too large" in str(error).lower()
+
+
+def is_unavailable(error: BaseException) -> bool:
+    """The provider is down or overloaded, or can't be reached."""
+    code = getattr(error, "status_code", None) or getattr(error, "code", None)
+    return (isinstance(code, int) and code >= 500) or type(error).__name__ in (
+        "APIConnectionError", "APITimeoutError", "ConnectError", "ConnectTimeout", "ReadTimeout")
+
+
 def rate_limit_wait(error: BaseException, retry_number: int, max_wait: float) -> Optional[float]:
     """Seconds to wait before retrying after a rate limit, or None when waiting can't help: not a rate limit,
     a quota that won't clear soon (per-day), or a provider hint longer than `max_wait`."""

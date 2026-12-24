@@ -15,6 +15,7 @@ def use_test_keys(env: Optional[MutableMapping] = None) -> list[str]:
     `agent.llm_client` / the embeddings module are imported: they build their clients from the environment.
     Returns the names of the test keys applied (names only, never values)."""
     env = os.environ if env is None else env
+    env.setdefault("LLM_BACKUP_MODEL", "off")   # a run scored on two models would say nothing about either
     applied = []
     for test_name, real_name in TEST_KEYS.items():
         value = (env.get(test_name) or "").strip()

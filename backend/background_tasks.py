@@ -117,7 +117,10 @@ def _only_changed(edited: Dict[str, str], originals: Dict[str, Optional[str]]) -
     return {p: c for p, c in edited.items() if p not in originals or originals[p] != c}
 
 
-def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, redacted: Optional[list] = None) -> str:
+UNCHECKED = "The final check that everything fits together could not run, so look it over before you rely on it."
+
+
+def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, redacted: Optional[list] = None, unchecked: bool = False) -> str:
     """The reply shown for an editing run: what changed, the planner's one-line summary
     (which also carries anything it couldn't do), files it declined to touch, and secrets it replaced."""
     parts = [f"✅ Done! Edited {len(edited)} file(s): {', '.join(edited)}" if edited else "No files were changed."]
@@ -127,6 +130,8 @@ def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, r
         parts.append(f"Skipped (binary or too large to edit safely): {', '.join(skipped)}")
     if redacted:
         parts.append(describe_redactions(redacted))
+    if unchecked and edited:
+        parts.append(UNCHECKED)
     return "\n\n".join(parts)
 
 
@@ -207,6 +212,7 @@ class BackgroundTaskManager:
                 "result": _serializable_result(result),
                 "files": files,
                 "integration_fixes": fixes,
+                "note": UNCHECKED if result.get("unchecked") else None,
                 "metrics": metrics,
                 "task_id": task_id
             }
@@ -324,7 +330,7 @@ class BackgroundTaskManager:
             task_plan = getattr(result.get("coder_state"), "task_plan", None)
             summary = _editing_message(
                 edited_file_names, getattr(task_plan, "edit_summary", None), result.get("skipped_files") or [],
-                result.get("redacted_secrets") or [],
+                result.get("redacted_secrets") or [], bool(result.get("unchecked")),
             )
             await reporter.complete({
                 "edited_files": edited_files,

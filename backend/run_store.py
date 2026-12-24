@@ -33,7 +33,7 @@ def build_agent_run(*, session_id: str, mode: str, prompt: str, task_result: dic
         mode=mode,
         user_prompt=prompt,
         provider=provider,
-        model=model,
+        model=", ".join(metrics.get("models") or []) or model,   # both, if the backup answered some of it
         prompt_versions=prompt_versions_for(mode),
         status="success" if success else "failure",
         error_message=None if success else str(task_result.get("error") or "unknown error"),

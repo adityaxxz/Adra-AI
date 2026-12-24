@@ -262,6 +262,7 @@ interface RefillingQuota {
 export interface AdminQuota {
   embeddings: { model: string; limit: number; used: number; remaining: number; exhausted: boolean; resets_at: string };
   groq: { model: string; requests: RefillingQuota; tokens: RefillingQuota } | null;   // null: another LLM provider is set
+  backup: { model: string; limit: number; used: number; remaining: number; resets_at: string } | null;   // null: turned off
 }
 
 // Admin-only (users.role = ADMIN)

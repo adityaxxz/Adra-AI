@@ -2,7 +2,8 @@ import os
 import time
 import logging
 import threading
-from typing import Optional, Type, TypeVar
+from dataclasses import dataclass
+from typing import Any, Callable, Optional, Type, TypeVar
 from groq import DefaultHttpxClient
 from langchain_groq import ChatGroq
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -12,7 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from agent.observability import record_call, record_retry, get_current_run, get_langfuse_handler
-from agent.rate_limit import call_with_rate_limit_backoff
+from agent.rate_limit import call_with_rate_limit_backoff, classify_rate_limit, is_too_large, is_unavailable
 from agent.usage import read_groq_headers
 
 logger = logging.getLogger(__name__)
@@ -114,6 +115,24 @@ MAX_CONTENT_CHARS = int(os.getenv("LLM_MAX_CONTENT_CHARS", "10000"))
 RATE_LIMIT_RETRIES = int(os.getenv("LLM_RATE_LIMIT_RETRIES", "3"))
 RATE_LIMIT_MAX_WAIT_SEC = float(os.getenv("LLM_RATE_LIMIT_MAX_WAIT_SEC", "60"))
 
+# The backup: Gemini takes over when Groq refuses a request (too large, or the day's limit is used up) or is down.
+# Free tier: 500 requests a day, 15 a minute, and requests far larger than Groq's 8,000 tokens a minute.
+BACKUP_MODEL = os.getenv("LLM_BACKUP_MODEL", "gemini-3.5-flash-lite")          # "off" for none
+BACKUP_MIN_INTERVAL_SEC = float(os.getenv("LLM_BACKUP_MIN_INTERVAL_SEC", "4.2"))
+BACKUP_BUSY_WAITS_SEC = (4, 10, 20, 40)                                        # it often answers "503 high demand"
+MAX_PRIMARY_PROMPT_TOKENS = int(os.getenv("LLM_MAX_PRIMARY_PROMPT_TOKENS", "7000"))
+MAX_PRIMARY_REST_SEC = 3600
+
+
+@dataclass(frozen=True)
+class _Model:
+    llm: Any
+    name: str
+    provider: str
+    include_raw: bool
+    throttle: Callable[..., None]
+
+
 lock = threading.Lock()
 last_call_at = 0.0
 call_count = 0
@@ -145,6 +164,67 @@ def _throttle(extra_wait: float = 0.0) -> None:
             time.sleep(wait)
         last_call_at = time.monotonic()
         call_count += 1
+
+
+_backup_llm = None
+_backup_lock = threading.Lock()
+_backup_last_call = 0.0
+_primary_rests_until = 0.0      # after the day's limit: no point asking Groq again before this (time.monotonic)
+
+
+def _throttle_backup(extra_wait: float = 0.0) -> None:
+    global _backup_last_call
+    with _backup_lock:
+        wait = BACKUP_MIN_INTERVAL_SEC - (time.monotonic() - _backup_last_call)
+        if wait > 0:
+            time.sleep(wait)
+        _backup_last_call = time.monotonic()
+
+
+def _primary() -> _Model:
+    return _Model(llm, MODEL_NAME, LLM_PROVIDER, SUPPORTS_INCLUDE_RAW, lambda extra_wait=0.0: _throttle(extra_wait=extra_wait))
+
+
+def _backup() -> Optional[_Model]:
+    """The backup model, or None if there is none. Only Groq has one: it is the provider with the small limits."""
+    global _backup_llm
+    if LLM_PROVIDER != "groq" or BACKUP_MODEL.lower() == "off" or not os.getenv("GOOGLE_API_KEY"):
+        return None
+    if _backup_llm is None:
+        _backup_llm = ChatGoogleGenerativeAI(model=BACKUP_MODEL, temperature=0, max_retries=0)
+    return _Model(_backup_llm, BACKUP_MODEL, "gemini", True, _throttle_backup)
+
+
+def _tokens(text: str) -> int:
+    tokenizer = _get_tokenizer()
+    return len(tokenizer.encode(text).ids) if tokenizer else len(text) // 4
+
+
+def _with_backup(prompt: str, ask: Callable[[_Model], T], agent: Optional[str]) -> T:
+    """Ask Groq, or the backup when Groq can't take this request. If both fail, the error is Groq's."""
+    global _primary_rests_until
+    backup = _backup()
+    if backup is None:
+        return ask(_primary())
+    refusal = None
+    if time.monotonic() >= _primary_rests_until and _tokens(prompt) <= MAX_PRIMARY_PROMPT_TOKENS:
+        try:
+            return ask(_primary())
+        except Exception as e:
+            kind, wait = classify_rate_limit(e)
+            if kind == "other" and not is_too_large(e) and not is_unavailable(e):
+                raise
+            if kind == "daily" and not is_too_large(e):
+                _primary_rests_until = time.monotonic() + min(wait or 600, MAX_PRIMARY_REST_SEC)
+            refusal = e
+    logger.warning(f"{agent or 'llm'}: using the backup {backup.name} ({str(refusal)[:160] if refusal else 'too large for the main model, or its daily limit is used up'})")
+    try:
+        return ask(backup)
+    except Exception as e:
+        if refusal is None:
+            raise
+        logger.error(f"{agent or 'llm'}: the backup failed too: {str(e)[:300]}")
+        raise refusal from e
 
 
 _tokenizer = None
@@ -246,6 +326,41 @@ def graph_run_config(mode: str, session_id: Optional[str], recursion_limit: int)
     return {**_trace_config(f"{mode}_run", mode, session_id), "recursion_limit": recursion_limit}
 
 
+def _send(model: _Model, runnable, prompt: str, config: dict, agent: Optional[str]):
+    """One request, waiting out rate limits, and for the backup also its "high demand" replies. Returns (reply, ms)."""
+    start = 0.0
+
+    def _call():
+        nonlocal start
+        start = time.monotonic()            # restarted per attempt so rate-limit waits don't inflate latency
+        return runnable.invoke(prompt, config=config)
+
+    for busy_wait in (*(BACKUP_BUSY_WAITS_SEC if model.provider != LLM_PROVIDER else ()), None):
+        try:
+            return _with_rate_limit_backoff(_call, agent), (time.monotonic() - start) * 1000
+        except Exception as e:
+            if busy_wait is None or not is_unavailable(e):
+                raise
+            logger.warning(f"{agent or 'llm'}: {model.name} is busy; trying again in {busy_wait}s")
+            time.sleep(busy_wait)
+
+
+def _attempts(model: _Model, agent: Optional[str], attempt_once: Callable[[], T]) -> T:
+    """Run `attempt_once` until it gives a usable reply, up to MAX_RETRIES times. Limits are raised at once."""
+    for attempt in range(MAX_RETRIES):
+        model.throttle(extra_wait=attempt * MIN_INTERVAL_SEC)
+        try:
+            return attempt_once()
+        except Exception as e:
+            if _is_rate_limit_error(e) or is_too_large(e):
+                logger.error(f"{model.provider.upper()} Rate Limit / Resource Exhausted (429) hit: {e}")
+                raise
+            record_retry(agent=agent)
+            if attempt == MAX_RETRIES - 1 or (model.provider != LLM_PROVIDER and is_unavailable(e)):
+                raise
+    raise RuntimeError("LLM call failed after retries")
+
+
 def structured_invoke(
     schema: Type[T],
     prompt: str,
@@ -258,86 +373,46 @@ def structured_invoke(
     `agent`/`session_id` tag the LangSmith trace and the token/cost/latency
     metrics recorded for this call (see `agent.observability`).
     """
-
-    if SUPPORTS_INCLUDE_RAW:
-        runnable = llm.with_structured_output(schema, method="json_schema", include_raw=True)
-    else:
-        runnable = llm.with_structured_output(schema, method="json_schema")
     config = _trace_config(agent or schema.__name__, agent, session_id)
-    last_error: BaseException | None = None
 
-    for attempt in range(MAX_RETRIES):
-        _throttle(extra_wait=attempt * MIN_INTERVAL_SEC)
+    def ask(model: _Model) -> T:
+        if model.include_raw:
+            runnable = model.llm.with_structured_output(schema, method="json_schema", include_raw=True)
+        else:
+            runnable = model.llm.with_structured_output(schema, method="json_schema")
 
-        try:
-            start = 0.0
-
-            def _call():
-                nonlocal start
-                start = time.monotonic()            # restarted per attempt so rate-limit waits don't inflate latency
-                return runnable.invoke(prompt, config=config)
-
-            output = _with_rate_limit_backoff(_call, agent)
-            latency_ms = (time.monotonic() - start) * 1000
-
+        def once() -> T:
+            output, latency_ms = _send(model, runnable, prompt, config, agent)
             raw = output.get("raw") if isinstance(output, dict) else None
             parsed = output.get("parsed") if isinstance(output, dict) else output
             parsing_error = output.get("parsing_error") if isinstance(output, dict) else None
 
             usage = getattr(raw, "usage_metadata", None) if raw is not None else None
-            record_call(MODEL_NAME, LLM_PROVIDER, usage, latency_ms, agent=agent)
+            record_call(model.name, model.provider, usage, latency_ms, agent=agent)
 
             if parsing_error is not None or parsed is None:
                 raise ValueError(f"Structured output parsing failed for {schema.__name__}: {parsing_error}")
             return parsed
 
-        except Exception as e:
-            last_error = e
-            if _is_rate_limit_error(e):
-                logger.error(f"{LLM_PROVIDER.upper()} Rate Limit / Resource Exhausted (429) hit: {e}")
-                raise
-            record_retry(agent=agent)
-            if attempt < MAX_RETRIES - 1:
-                continue
-            raise
+        return _attempts(model, agent, once)
 
-    raise last_error or RuntimeError("Structured invoke failed after retries")
+    return _with_backup(prompt, ask, agent)
 
 
 def simple_invoke(prompt: str, *, agent: Optional[str] = None, session_id: Optional[str] = None) -> str:
     """One throttled LLM call that returns plain text (no structured output)."""
     config = _trace_config(agent or "simple_invoke", agent, session_id)
-    last_error: BaseException | None = None
 
-    for attempt in range(MAX_RETRIES):
-        _throttle(extra_wait=attempt * MIN_INTERVAL_SEC)
-
-        try:
-            start = 0.0
-
-            def _call():
-                nonlocal start
-                start = time.monotonic()            # restarted per attempt so rate-limit waits don't inflate latency
-                return llm.invoke(prompt, config=config)
-
-            result = _with_rate_limit_backoff(_call, agent)
-            latency_ms = (time.monotonic() - start) * 1000
-
+    def ask(model: _Model) -> str:
+        def once() -> str:
+            result, latency_ms = _send(model, model.llm, prompt, config, agent)
             if result is None:
                 raise ValueError("LLM returned None")
+            record_call(model.name, model.provider, getattr(result, "usage_metadata", None), latency_ms, agent=agent)
+            # Gemini may send text as a list of parts
+            content = result.content
+            return content if isinstance(content, str) else "".join(p if isinstance(p, str) else p.get("text", "") for p in content)
 
-            usage = getattr(result, "usage_metadata", None)
-            record_call(MODEL_NAME, LLM_PROVIDER, usage, latency_ms, agent=agent)
-            return result.content
+        return _attempts(model, agent, once)
 
-        except Exception as e:
-            last_error = e
-            if _is_rate_limit_error(e):
-                logger.error(f"{LLM_PROVIDER.upper()} Rate Limit / Resource Exhausted (429) hit: {e}")
-                raise
-            record_retry(agent=agent)
-            if attempt < MAX_RETRIES - 1:
-                continue
-            raise
-
-    raise last_error or RuntimeError("Simple invoke failed after retries")
+    return _with_backup(prompt, ask, agent)

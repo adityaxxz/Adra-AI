@@ -1552,6 +1552,7 @@ async def _run_generation_task(
                             project.files = task_result["files"]
                             project.status = ProjectStatus.COMPLETED
                             project.integration_fixes = task_result.get("integration_fixes", 0)
+                            project.error_message = task_result.get("note")   # shown under the finished build
                             project.completed_at = datetime.now(timezone.utc)
                         else:
                             project.status = ProjectStatus.FAILED

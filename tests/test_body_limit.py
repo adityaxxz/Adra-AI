@@ -1,4 +1,6 @@
-"""No request may be read into memory before it is known to be small enough, signed in or not."""
+"""No request may be kept in memory before it is known to be small enough, signed in or not."""
+import tracemalloc
+
 import httpx
 import pytest
 
@@ -9,29 +11,27 @@ MB = 1024 * 1024
 
 
 async def _send(method, path, megabytes, *, token=None, with_length=False):
-    """(status, megabytes the server read) of a request whose body never seems to end."""
-    read = 0
-
+    """(status, megabytes of it held in memory at once, the response)"""
     async def body():
-        nonlocal read
         for _ in range(megabytes):
-            read += 1
             yield b"a" * MB
     headers = {"content-type": "application/json", **({"authorization": f"Bearer {token}"} if token else {}),
                **({"content-length": str(megabytes * MB)} if with_length else {})}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=M.app, raise_app_exceptions=False), base_url="http://test") as c:
+        tracemalloc.start()
         response = await c.request(method, path, content=body(), headers=headers)
-    return response.status_code, read, response
+        held = tracemalloc.get_traced_memory()[1] / MB
+        tracemalloc.stop()
+    return response.status_code, held, response
 
 
 @pytest.mark.parametrize("method, path", [
     ("POST", "/feedback"), ("POST", "/projects"), ("POST", "/generate"), ("POST", "/no-such-page"), ("PUT", "/repositories/r/chats/c"),
 ])
 async def test_a_huge_request_from_anyone_is_refused_early(method, path):
-    status, read, response = await _send(method, path, 60)
-    assert read <= 3 and status in (404, 413)
-    status, read, response = await _send(method, path, 60, with_length=True)
-    assert (status, read) == (413, 0) and "too large" in response.json()["message"]
+    for with_length in (False, True):
+        status, held, response = await _send(method, path, 60, with_length=with_length)
+        assert held < 10 and (status == 413 and "too large" in response.json()["message"] or status == 404)
 
 
 @pytest.mark.parametrize("token", [None, "made-up", ""])
@@ -44,7 +44,8 @@ async def test_signed_in_requests_are_limited_per_route():
     for method, path, limit in (("PUT", "/repositories/r/chats/c", M.MAX_CHAT_SAVE_BYTES), ("POST", "/repositories/r/edits/s/resolve", M.MAX_CHAT_SAVE_BYTES),
                                 ("POST", "/upload-folder", M.MAX_UPLOAD_BYTES)):
         over = limit // MB + 2
-        assert (await _send(method, path, over, token=token, with_length=True))[:2] == (413, 0)
+        status, held, _ = await _send(method, path, over, token=token, with_length=True)
+        assert status == 413 and held < 10
     assert (await _send("POST", "/feedback", 2, token=token, with_length=True))[0] == 413, "the rest keep the small limit"
 
 

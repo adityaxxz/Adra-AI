@@ -10,6 +10,17 @@ from fastapi import HTTPException, status
 from starlette.responses import JSONResponse
 
 DEFAULT_BYTES = 1024 * 1024
+DISCARD_BYTES = 40 * 1024 * 1024   # read and thrown away before answering; past this the connection is simply closed
+
+
+async def _discard(receive) -> None:
+    """Take in the rest of a refused request without keeping it. Answering while the browser is still sending cuts the
+    connection, and it reports a network error instead of the reason."""
+    total, more = 0, True
+    while more and total < DISCARD_BYTES:
+        message = await receive()
+        total += len(message.get("body", b""))
+        more = message["type"] == "http.request" and message.get("more_body", False)
 
 
 class BodyLimit:
@@ -33,6 +44,7 @@ class BodyLimit:
         limit = self._limit(scope, headers)
         length = headers.get(b"content-length", b"")
         if length.isdigit() and int(length) > limit:
+            await _discard(receive)
             refusal = JSONResponse(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, content={
                 "error": True, "message": "This request is too large.", "status_code": 413, "path": scope["path"]})
             return await refusal(scope, receive, send)
@@ -44,6 +56,8 @@ class BodyLimit:
             message = await receive()
             received += len(message.get("body", b""))
             if received > limit:
+                if message.get("more_body"):
+                    await _discard(receive)
                 raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="This request is too large.")
             return message
 

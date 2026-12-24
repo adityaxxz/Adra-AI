@@ -20,6 +20,7 @@ os.environ["LLM_PROVIDER"] = "groq"
 os.environ["GROQ_API_KEY"] = "test-key"
 os.environ["GOOGLE_API_KEY"] = "test-key"
 os.environ["NVIDIA_API_KEY"] = "test-key"
+os.environ["LLM_BACKUP_MODEL"] = "off"   # tests/test_llm_backup.py turns it on, with a stub
 
 # --- tracing off (empty/false values are "set", so load_dotenv() leaves them alone) ---
 for _var in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):

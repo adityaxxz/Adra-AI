@@ -297,6 +297,7 @@ export default function ProjectPage() {
                           <p className={`text-sm leading-relaxed text-fg ${error ? 'mt-3' : ''}`}>
                             Built {plural(fileCount, 'file')}{seconds >= 0 && ` in ${duration(seconds)}`}.
                             {project.integration_fixes > 0 && ` The final check fixed ${plural(project.integration_fixes, 'problem')}.`}
+                            {project.error_message && ` ${project.error_message}`}
                           </p>
                         ) : fileCount > 0 ? (
                           <p className="mt-3 text-sm leading-relaxed text-fg-secondary">The files from your last successful build are still here.</p>

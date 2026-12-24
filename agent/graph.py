@@ -341,7 +341,12 @@ def integrator_agent(state: dict) -> dict:
 
     # Editing runs always carry the repository they edit; a run without one generates a new project.
     prompt = integrator_prompt(project_files, _plan_summary(task_plan), reference_context, new_project=not state.get("repo_path"))
-    result = structured_invoke(IntegrationResult, prompt, agent="integrator", session_id=state.get("session_id"))
+    try:
+        result = structured_invoke(IntegrationResult, prompt, agent="integrator", session_id=state.get("session_id"))
+    except Exception as e:
+        # The files are written; losing them because nobody could look them over would be worse than saying so.
+        logger.error(f"integrator_agent: the final check could not run: {e}", exc_info=True)
+        return _carry(state, integration_fixes=0, unchecked=True)
 
     allowed = {p.replace("\\", "/") for p in shown}
     applied = 0

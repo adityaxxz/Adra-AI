@@ -124,6 +124,16 @@ export default function AdminPage() {
                 </>
               )}
             </section>
+
+            {quota.backup && (
+              <section className="card p-5 space-y-5">
+                <div>
+                  <p className="font-semibold">Gemini backup</p>
+                  <p className="text-xs text-fg-muted">{quota.backup.model}, used when a request is too large for Groq, or Groq&rsquo;s day is used up</p>
+                </div>
+                <QuotaBar label="Requests" {...quota.backup} note={`Full again at ${when(quota.backup.resets_at)}. Counted by Adra-AI, without the online evaluations.`} />
+              </section>
+            )}
           </div>
         )}
 

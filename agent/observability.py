@@ -67,6 +67,7 @@ def langfuse_observe(name: str, as_type: str = "span"):
 # Rough per-1M-token USD prices. Extend as new models/providers are added;
 # unknown models simply record zero cost instead of failing.
 PRICES: dict[str, dict[str, float]] = {
+    "gemini-3.5-flash-lite": {"in": 0.0, "out": 0.0},   # the backup, on the free tier
     "gemini-2.5-flash": {"in": 0.075, "out": 0.30},
     "openai/gpt-oss-120b": {"in": 0.15, "out": 0.60},
     "nvidia/nemotron-3.5-lightning-30b-a3b": {"in": 0.20, "out": 0.20},
@@ -104,6 +105,7 @@ class RunMetrics:
     latency_ms: float = 0.0
     retries: int = 0
     per_agent: dict = field(default_factory=dict)
+    models: dict = field(default_factory=dict)      # {model: calls}; more than one if the backup took over
 
     def snapshot(self) -> dict:
         return {
@@ -116,6 +118,7 @@ class RunMetrics:
             "latency_ms": round(self.latency_ms, 1),
             "retries": self.retries,
             "per_agent": self.per_agent,
+            "models": self.models,
         }
 
 
@@ -158,6 +161,7 @@ def record_call(
     run = current_run.get()
     if run is not None:
         run.llm_calls += 1
+        run.models[model] = run.models.get(model, 0) + 1
         run.input_tokens += input_tokens
         run.output_tokens += output_tokens
         run.cost_usd += cost

@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from agent import usage
-from agent.llm_client import LLM_PROVIDER, MODEL_NAME
+from agent.llm_client import BACKUP_MODEL, LLM_PROVIDER, MODEL_NAME
 from agent.repository.service import RepositoryRefused
 from backend.db_models import ApiUsage
 from backend.guardrails import wait_text
@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 EMBEDDINGS_PER_DAY = int(os.getenv("EMBEDDINGS_PER_DAY", "1000"))
 GROQ_TOKENS_PER_DAY = int(os.getenv("GROQ_TOKENS_PER_DAY", "200000"))
 GROQ_REQUESTS_PER_DAY = int(os.getenv("GROQ_REQUESTS_PER_DAY", "100"))   # until Groq's first reply reports the real one
+
+GEMINI_REQUESTS_PER_DAY = int(os.getenv("GEMINI_REQUESTS_PER_DAY", "500"))   # the backup; the online-eval judge shares it
 
 # Indexing limits, for everyone including admins: they share the one embedding quota. A piece is one chunk of code, and
 # each costs one embedding. Indexing gets 800 of the day's 1,000, so questions (one each) and edits keep working.
@@ -97,7 +99,7 @@ async def quota_status(db, now: Optional[datetime] = None) -> dict:
         "model": "gemini-embedding-001", "limit": EMBEDDINGS_PER_DAY, "used": embedded,
         "remaining": 0 if exhausted else max(0, EMBEDDINGS_PER_DAY - embedded),
         "exhausted": exhausted, "resets_at": day_end.isoformat(),
-    }, "groq": None}
+    }, "groq": None, "backup": None}
 
     if LLM_PROVIDER == "groq":
         groq = [r for r in rows if r.name == "groq"]
@@ -111,6 +113,10 @@ async def quota_status(db, now: Optional[datetime] = None) -> dict:
             "model": MODEL_NAME, "requests": requests,
             "tokens": _refilling(drained([(r.hour, r.tokens) for r in groq], GROQ_TOKENS_PER_DAY, now), GROQ_TOKENS_PER_DAY, now),
         }
+        if BACKUP_MODEL.lower() != "off":
+            used = sum(r.calls for r in rows if r.name == "gemini" and r.hour >= day_start)
+            status["backup"] = {"model": BACKUP_MODEL, "limit": GEMINI_REQUESTS_PER_DAY, "used": used,
+                                "remaining": max(0, GEMINI_REQUESTS_PER_DAY - used), "resets_at": day_end.isoformat()}
     return status
 
 
