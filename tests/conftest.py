@@ -22,6 +22,9 @@ os.environ["GOOGLE_API_KEY"] = "test-key"
 os.environ["NVIDIA_API_KEY"] = "test-key"
 os.environ["LLM_BACKUP_MODEL"] = "off"   # tests/test_llm_backup.py turns it on, with a stub
 
+# --- logins: never the real key from .env, and the same one in CI, which has no .env ---
+os.environ["SECRET_KEY"] = "for-tests-only-0123456789-0123456789"
+
 # --- tracing off (empty/false values are "set", so load_dotenv() leaves them alone) ---
 for _var in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
     os.environ[_var] = "false"
