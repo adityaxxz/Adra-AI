@@ -6,17 +6,22 @@ in a download.
 """
 import io
 import json
+import logging
 import os
 import zipfile
 from typing import Iterable, List, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.db_models import RepositoryOtherFiles
 from backend.repo_zip import downloadable_files
 
 MAX_OTHER_FILES_BYTES = int(os.getenv("MAX_OTHER_FILES_MB", "20")) * 1024 * 1024   # per repository, before compression
+# For all repositories together: accounts and chats are in the same database (1 GB on Neon's free plan)
+MAX_ALL_OTHER_FILES_BYTES = int(os.getenv("MAX_ALL_OTHER_FILES_MB", "300")) * 1024 * 1024
+
+logger = logging.getLogger(__name__)
 
 
 def pack_other_files(root: str, saved_paths: Iterable[str]) -> Tuple[Optional[bytes], List[str]]:
@@ -34,8 +39,26 @@ def pack_other_files(root: str, saved_paths: Iterable[str]) -> Tuple[Optional[by
     return (packed.getvalue() if len(left_out) < len(others) else None), sorted(left_out)
 
 
+def _names(archive: Optional[bytes]) -> List[str]:
+    if archive is None:
+        return []
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        return zf.namelist()
+
+
 async def save_other_files(db, repository_id: str, archive: Optional[bytes], left_out: List[str]) -> None:
-    """Add to the current transaction; the caller commits."""
+    """Add to the current transaction; the caller commits. If all repositories' files together would go over the limit,
+    this one keeps the ZIP it had, and the files that aren't in it are recorded as left out."""
+    if archive is not None:
+        size = func.octet_length(RepositoryOtherFiles.archive)
+        everyone = (await db.execute(select(func.sum(size)))).scalar() or 0
+        own = (await db.execute(select(size).where(RepositoryOtherFiles.repository_id == repository_id))).scalar() or 0
+        if len(archive) > own and everyone - own + len(archive) > MAX_ALL_OTHER_FILES_BYTES:
+            logger.warning(f"Not saving {len(archive):,} bytes of other files for repository {repository_id}: "
+                           f"{everyone:,} of {MAX_ALL_OTHER_FILES_BYTES:,} are used")
+            kept = await load_other_files(db, repository_id)
+            left_out = sorted({*left_out, *_names(archive)} - set(_names(kept)))
+            archive = kept
     row = insert(RepositoryOtherFiles).values(repository_id=repository_id, archive=archive, left_out=json.dumps(left_out))
     await db.execute(row.on_conflict_do_update(
         index_elements=[RepositoryOtherFiles.repository_id],

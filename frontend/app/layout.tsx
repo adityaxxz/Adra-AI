@@ -42,6 +42,8 @@ export default function RootLayout({
     // data-theme is set by THEME_INIT_SCRIPT before paint, so it differs from the server HTML.
     <html lang="en" data-theme="dark" suppressHydrationWarning className={`${inter.variable} ${jetbrainsMono.variable} ${spaceGrotesk.variable}`}>
       <head>
+        {/* The site has its own dark theme; this tells the Dark Reader extension not to recolour it */}
+        <meta name="darkreader-lock" />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <link rel="icon" href="/favicon.ico" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />

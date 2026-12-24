@@ -4,13 +4,12 @@ import { useEffect, useMemo, useState, useRef, useCallback, Suspense } from 'rea
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { repositoriesAPI, generationAPI, projectsAPI, feedbackAPI, editsAPI } from '../../../api-client';
-import { saveBlob, zipName } from '../../../lib/downloadBlob';
+import { downloadRepository } from '../../../lib/downloads';
 import { toast } from '../../../lib/toast';
 import { userErrorMessage } from '../../../lib/apiError';
-import HoldButton from '../../../components/HoldButton';
+import { DeleteDialog } from '../../../components/DeleteDialog';
 import { useWebSocket } from '../../../websocket-hook';
 import { fileFinder } from '../../../lib/markdown';
-import { useEscape } from '../../../lib/useEscape';
 import { FilePanel } from '../../../components/FilePanel';
 import { Sidebar } from '../../../components/Sidebar';
 import { IndexingBanner, type IndexStage } from '../../../components/IndexingBanner';
@@ -140,7 +139,6 @@ function RepositoryPageInner() {
   // Status line under the chat while a run works ("Planning the changes"); null shows "Thinking".
   const [progressText, setProgressText] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  useEscape(deleteConfirmOpen, () => setDeleteConfirmOpen(false));
 
   const fileKey = Object.keys(repository?.files ?? {}).join('\n');
   const fileOf = useMemo(() => fileFinder(fileKey ? fileKey.split('\n') : []), [fileKey]);
@@ -640,20 +638,8 @@ function RepositoryPageInner() {
   const handleDownload = async () => {
     if (!repository || downloading) return;
     setDownloading(true);
-    try {
-      const blob = await repositoriesAPI.downloadRepository(repositoryId);
-      saveBlob(blob, zipName(repository.name));
-      const large = repository.not_saved ?? [];
-      if (large.length) {
-        toast(`${large.length === 1 ? 'This file is' : `${large.length} files are`} too large to store and may be missing from the ZIP: `
-          + large.slice(0, 3).join(', ') + (large.length > 3 ? ', …' : ''));
-      }
-    } catch (error: any) {
-      console.error(error);
-      toast(error?.response?.status === 413 ? 'This repository is too large to download as a ZIP.' : 'Failed to download repository.');
-    } finally {
-      setDownloading(false);
-    }
+    await downloadRepository(repository);
+    setDownloading(false);
   };
 
   const confirmDeleteAction = async () => {
@@ -1032,62 +1018,11 @@ function RepositoryPageInner() {
         </div>
       </div>
 
-      {/* ---- GitHub-like Delete Confirmation Modal ---- */}
       {deleteConfirmOpen && (
-          <div className="modal-overlay" onClick={() => { setDeleteConfirmOpen(false); }}>
-            <div
-              className="w-full max-w-md rounded-2xl overflow-hidden animate-scale-in"
-              style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}
-              onClick={e => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between px-5 py-4 border-b shrink-0" style={{ borderColor: 'var(--border)' }}>
-                <span className="text-sm font-semibold text-fg">Delete Repository</span>
-                <button
-                  onClick={() => { setDeleteConfirmOpen(false); }}
-                  className="btn-ghost p-2 rounded-lg"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-              <div className="p-5 flex-1 space-y-4">
-                <p className="text-xs leading-relaxed text-fg-secondary">
-                  <span className="text-danger">This action cannot  be undone.</span> <span className="text-fg">This will permanently delete this repository, including all its indexes, files, and chat logs.</span>
-                </p>
-              </div>
-              <div className="px-5 py-4 border-t flex justify-end gap-3" style={{ borderColor: 'var(--border)', background: 'transparent' }}>
-                <button
-                  onClick={() => { setDeleteConfirmOpen(false); }}
-                  className="btn-ghost text-xs px-4 py-2 rounded-lg"
-                >
-                  Cancel
-                </button>
-                <HoldButton
-                  doneLabel="Deleting…"
-                  backgroundColor="var(--bg-hover)"
-                  fillColor="#e41823"
-                  textColor="var(--text-primary)"
-                  fillTextColor="#ffffff"
-                  size="sm"
-                  radius={10}
-                  fillDirection="right"
-                  holdTime={2500}
-                  releaseTime={200}
-                  pressScale={0.97}
-                  wave
-                  waveAmplitude={6}
-                  glow
-                  resetAfter={0}
-                  onHold={confirmDeleteAction}
-                >
-                  Hold to delete
-                </HoldButton>
-              </div>
-            </div>
-          </div>
-        )}
+        <DeleteDialog title="Delete repository" onDelete={confirmDeleteAction} onClose={() => setDeleteConfirmOpen(false)}>
+          This deletes the repository here, with its index, files and chats. Nothing changes on GitHub.
+        </DeleteDialog>
+      )}
       </div>
   );
 }

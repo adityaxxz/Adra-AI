@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { UserError } from './lib/apiError';
+import type { FolderFile } from './lib/folder';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -110,13 +111,6 @@ export const projectsAPI = {
   },
 };
 
-// Not worth sending: never indexed, and left out of downloads (backend/repo_zip.py SKIP_DIRS)
-const SKIP_UPLOAD_DIRS = new Set(['.git', '.venv', 'venv', '__pycache__', 'node_modules', '.next']);
-// Same limits as the backend (MAX_UPLOAD_* in backend/main.py), checked first so a huge folder is refused at once
-const MAX_UPLOAD_FILES = 1000;
-const MAX_UPLOAD_MB = 25;
-
-
 // Repositories API
 export const repositoriesAPI = {
   createRepository: async (data: {
@@ -129,26 +123,16 @@ export const repositoriesAPI = {
     return response.data;
   },
 
-  uploadFolder: async (files: FileList, repositoryName: string) => {
+  uploadFolder: async (files: FolderFile[], repositoryName: string, onProgress: (percent: number) => void) => {
     const formData = new FormData();
-    const wanted = Array.from(files).filter(
-      file => !(file as any).webkitRelativePath.split('/').some((part: string) => SKIP_UPLOAD_DIRS.has(part))
-    );
-    const megabytes = wanted.reduce((sum, file) => sum + file.size, 0) / 1024 ** 2;
-    if (wanted.length > MAX_UPLOAD_FILES || megabytes > MAX_UPLOAD_MB) {
-      throw new UserError(
-        `This folder is too large: ${wanted.length.toLocaleString()} files, ${megabytes.toFixed(1)} MB. `
-        + `The limit is ${MAX_UPLOAD_FILES.toLocaleString()} files and ${MAX_UPLOAD_MB} MB.`
-      );
-    }
-    wanted.forEach(file => formData.append('files', file));
-    
+    files.forEach(({ path, file }) => formData.append('files', file, path));
     formData.append('repository_name', repositoryName);
-    
+
     const response = await api.post('/upload-folder', formData, {
       headers: {
         'Content-Type': 'multipart/form-data',
       },
+      onUploadProgress: ({ loaded, total }) => { if (total) onProgress(Math.round((loaded / total) * 100)); },
     });
     return response.data;
   },
@@ -183,6 +167,22 @@ export const repositoriesAPI = {
   },
 };
 
+export interface MyLimits {
+  requests: {
+    limit: number | null;           // per day; null: no limit
+    left: number | null;
+    next_at: string | null;         // when the next used request comes back; null: none used
+    blocked_until: string | null;   // set while a request would be refused
+  };
+  can_create_project: boolean;
+  can_add_github: boolean;
+  can_upload_folder: boolean;
+}
+
+export const accountAPI = {
+  getLimits: async (): Promise<MyLimits> => (await api.get('/me/limits')).data,
+};
+
 // Generation API
 export const generationAPI = {
   startGeneration: async (data: {
@@ -211,6 +211,7 @@ export const generationAPI = {
 
 // Chats about a repository, saved to the user's account (lib/chatStorage.ts is what the app uses)
 export const chatsAPI = {
+  recent: async () => (await api.get('/chats/recent')).data,
   list: async (repositoryId: string) => (await api.get(`/repositories/${repositoryId}/chats`)).data,
   get: async (repositoryId: string, chatId: string) => (await api.get(`/repositories/${repositoryId}/chats/${chatId}`)).data,
   save: async (repositoryId: string, chatId: string, data: { title: string; messages: object[]; origin: string }) =>

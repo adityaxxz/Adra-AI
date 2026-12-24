@@ -115,3 +115,41 @@ async def test_deleting_the_repository_deletes_its_saved_files(client, db_sessio
     assert (await client.delete(f"/repositories/{repo_id}")).status_code == 200
     async with db_session_maker() as db:
         assert await O.load_other_files(db, repo_id) is None
+
+
+async def test_all_repositories_together_have_a_limit(client, db_session_maker, monkeypatch, tmp_path):
+    first = await _upload(client, SITE)
+    async with db_session_maker() as db:
+        used = len(await O.load_other_files(db, first))
+    monkeypatch.setattr(O, "MAX_ALL_OTHER_FILES_BYTES", used + 50)
+
+    monkeypatch.setattr(M, "ADMIN_EMAILS", [""])               # an ordinary user may upload only one folder
+    second = await _upload(client, SITE)                       # still added, but its images aren't kept
+    assert (await client.get(f"/repositories/{second}")).json()["not_saved"] == ["font.woff2", "img/logo.png", "notes.txt"]
+    shutil.rmtree(tmp_path / "uploaded_repos")
+    assert list(await _downloaded(client, second)) == ["index.html"]
+    assert await _downloaded(client, first) == SITE, "what was already saved stays"
+
+
+async def test_a_full_store_keeps_what_a_repository_already_had(client, db_session_maker, monkeypatch, tmp_path):
+    def packed(files):
+        root = tmp_path / str(len(files))
+        root.mkdir()
+        for name, content in files.items():
+            (root / name).write_bytes(content)
+        return O.pack_other_files(str(root), [])
+
+    repo_id = await _upload(client, SITE)
+    monkeypatch.setattr(O, "MAX_ALL_OTHER_FILES_BYTES", 1)
+    async with db_session_maker() as db:
+        before = await O.load_other_files(db, repo_id)
+        bigger = {"notes.txt": b"hello", "font.woff2": b"\x00\x01font", "a.png": PNG * 9, "b.png": PNG * 99}
+        await O.save_other_files(db, repo_id, *packed(bigger))
+        await db.commit()
+        assert await O.load_other_files(db, repo_id) == before
+        assert await O.files_left_out(db, repo_id) == ["a.png", "b.png"]
+
+        await O.save_other_files(db, repo_id, *packed({"notes.txt": b"hello"}))     # smaller is always fine
+        await db.commit()
+        assert O._names(await O.load_other_files(db, repo_id)) == ["notes.txt"]
+        assert await O.files_left_out(db, repo_id) == []

@@ -4,10 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { projectsAPI, generationAPI, repositoriesAPI } from '../../../api-client';
-import { saveBlob, zipName } from '../../../lib/downloadBlob';
+import { downloadProject } from '../../../lib/downloads';
 import { toast } from '../../../lib/toast';
 import { userErrorMessage } from '../../../lib/apiError';
-import HoldButton from '../../../components/HoldButton';
+import { DeleteDialog } from '../../../components/DeleteDialog';
 import { useWebSocket } from '../../../websocket-hook';
 import { ProjectDirectoryViewer } from '../../../components/ProjectDirectoryViewer';
 import { Sidebar } from '../../../components/Sidebar';
@@ -205,14 +205,8 @@ export default function ProjectPage() {
   const handleDownload = async () => {
     if (!project || downloading) return;
     setDownloading(true);
-    try {
-      saveBlob(await projectsAPI.downloadProject(project.id), zipName(project.name, '-project'));
-    } catch (error) {
-      console.error(error);
-      toast('Failed to download project.');
-    } finally {
-      setDownloading(false);
-    }
+    await downloadProject(project);
+    setDownloading(false);
   };
 
   const confirmDeleteAction = async () => {
@@ -538,59 +532,9 @@ export default function ProjectPage() {
 
           {/* ---- GitHub-like Delete Confirmation Modal ---- */}
           {deleteConfirmOpen && (
-            <div className="modal-overlay" onClick={() => { setDeleteConfirmOpen(false); }}>
-              <div
-                className="w-full max-w-md rounded-2xl overflow-hidden animate-scale-in"
-                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}
-                onClick={e => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between px-5 py-4 border-b shrink-0" style={{ borderColor: 'var(--border)' }}>
-                  <span className="text-sm font-semibold text-fg">Delete Project</span>
-                  <button
-                    onClick={() => { setDeleteConfirmOpen(false); }}
-                    className="btn-ghost p-2 rounded-lg"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </button>
-                </div>
-                <div className="p-5 flex-1 space-y-4">
-                  <p className="text-xs leading-relaxed text-fg-secondary">
-                    <span className="text-danger">This action cannot  be undone.</span> <span className="text-fg">This will permanently delete this project, including all its generated files.</span>
-                  </p>
-                </div>
-                <div className="px-5 py-4 border-t flex justify-end gap-3" style={{ borderColor: 'var(--border)', background: 'transparent' }}>
-                  <button
-                    onClick={() => { setDeleteConfirmOpen(false); }}
-                    className="btn-ghost text-xs px-4 py-2 rounded-lg"
-                  >
-                    Cancel
-                  </button>
-                  <HoldButton
-                    doneLabel="Deleting…"
-                    backgroundColor="var(--bg-hover)"
-                    fillColor="#e41823"
-                    textColor="var(--text-primary)"
-                    fillTextColor="#ffffff"
-                    size="sm"
-                    radius={10}
-                    fillDirection="right"
-                    holdTime={2500}
-                    releaseTime={200}
-                    pressScale={0.97}
-                    wave
-                    waveAmplitude={6}
-                    glow
-                    resetAfter={0}
-                    onHold={confirmDeleteAction}
-                  >
-                    Hold to delete
-                  </HoldButton>
-                </div>
-              </div>
-            </div>
+            <DeleteDialog title="Delete project" onDelete={confirmDeleteAction} onClose={() => setDeleteConfirmOpen(false)}>
+              This deletes the project and all its generated files.
+            </DeleteDialog>
           )}
         </div>
       </div>

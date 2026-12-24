@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
+import { ProfileMenu } from './ProfileMenu';
 import { toast } from '../lib/toast';
 import { listChats, deleteChat, renameChat, onChatsChanged, type ChatSummary } from '../lib/chatStorage';
 
@@ -114,15 +115,6 @@ function PencilIcon() {
   );
 }
 
-function LogoutIcon() {
-  return (
-    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-        d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-    </svg>
-  );
-}
-
 // Which sidebar dropdowns the user left open, so they survive a reload and moving between pages
 // (every page mounts its own Sidebar). Only the user's own clicks are saved.
 const SIDEBAR_STATE_KEY = 'adra_sidebar_state';
@@ -230,7 +222,7 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
           {isActiveRepo && onNewChat && (
             <button
               onClick={onNewChat}
-              className="sidebar-chat-item group flex items-center gap-2 text-indigo-400 hover:text-indigo-300"
+              className="sidebar-chat-item group flex items-center gap-2 !text-accent font-medium"
             >
               <PlusIcon />
               <span>New Chat</span>
@@ -240,12 +232,12 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
           {sessions.length > SHORT_LIST && (
             <input
               type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Find a chat" aria-label="Find a chat"
-              className="input-field !text-xs !py-1.5 !px-2.5 !rounded-md my-1"
+              className="input-field !text-[13px] !py-1.5 !px-2.5 !rounded-md my-1"
               style={{ marginLeft: '2.5rem', width: 'calc(100% - 3rem)' }}
             />
           )}
           {shown.length === 0 ? (
-            <p className="px-10 py-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+            <p className="px-10 py-1 text-[13px]" style={{ color: 'var(--text-muted)' }}>
               {search ? 'No chat matches' : 'No chats yet'}
             </p>
           ) : (
@@ -255,7 +247,7 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
                 return (
                   <input
                     key={session.id} autoFocus defaultValue={session.title} maxLength={200} aria-label="Chat name"
-                    className="input-field !text-xs !py-1.5 !px-2.5 !rounded-md"
+                    className="input-field !text-[13px] !py-1.5 !px-2.5 !rounded-md"
                     style={{ marginLeft: '2.5rem', width: 'calc(100% - 3rem)' }}
                     onFocus={e => e.target.select()}
                     onBlur={e => finishRename(session, e.target.value)}
@@ -455,26 +447,7 @@ export function Sidebar({
       {/* User footer */}
       <div className="shrink-0 px-2 pb-4">
         <div className="divider mx-2 mb-3" />
-        <div className="flex items-center gap-3 px-2 py-2 rounded-xl hover:bg-[var(--bg-hover)] transition-colors group cursor-default">
-          <div
-            className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-sm font-semibold"
-            style={{ background: 'var(--accent-light)', color: 'var(--text-accent)', border: '1px solid var(--border-hover)' }}
-          >
-            {user?.name?.[0]?.toUpperCase() || 'U'}
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-xs font-medium text-fg truncate">{user?.name || 'User'}</p>
-            <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>{user?.email || ''}</p>
-          </div>
-          <button
-            onClick={handleLogout}
-            title="Sign out"
-            className="p-1.5 rounded-lg hover:bg-[var(--bg-active)] transition-colors hover:text-danger"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <LogoutIcon />
-          </button>
-        </div>
+        <ProfileMenu user={user} onLogout={handleLogout} />
       </div>
     </aside>
   );

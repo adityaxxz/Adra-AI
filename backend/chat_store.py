@@ -10,7 +10,7 @@ from typing import List, Optional, Tuple
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from backend.db_models import Chat
+from backend.db_models import Chat, Repository
 
 MAX_TITLE_CHARS = 200
 
@@ -55,6 +55,17 @@ async def list_chats(db, *, user_id: str, repository_id: str) -> List[dict]:
         .where(Chat.user_id == user_id, Chat.repository_id == repository_id).order_by(Chat.updated_at.desc())
     )
     return [{"id": r.id, "title": r.title, "updatedAt": r.updated_at.isoformat()} for r in rows]
+
+
+async def recent_chats(db, *, user_id: str, limit: int = 5) -> List[dict]:
+    """The user's latest chats across all their repositories."""
+    rows = await db.execute(
+        select(Chat.id, Chat.title, Chat.updated_at, Chat.repository_id, Repository.name)
+        .join(Repository, Repository.id == Chat.repository_id)
+        .where(Chat.user_id == user_id).order_by(Chat.updated_at.desc()).limit(limit)
+    )
+    return [{"id": r.id, "title": r.title, "updatedAt": r.updated_at.isoformat(),
+             "repositoryId": r.repository_id, "repositoryName": r.name} for r in rows]
 
 
 async def get_chat(db, *, chat_id: str, user_id: str, repository_id: str) -> Optional[Chat]:

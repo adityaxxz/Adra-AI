@@ -13,18 +13,18 @@
 :root {
   /* Surfaces */
   --bg-base: #0b0b10;
-  --bg-surface: #121219;
-  --bg-elevated: #17171f;
-  --bg-hover: #1d1d28;
-  --bg-active: #252533;
+  --bg-surface: #15151d;
+  --bg-elevated: #1c1c26;
+  --bg-hover: #232330;
+  --bg-active: #2d2d3d;
 
   /* Sidebar */
   --sidebar-width: 260px;
   --sidebar-bg: #0e0e14;
-  --sidebar-border: #1c1c27;
+  --sidebar-border: #242431;
 
   /* Accent (indigo) */
-  --accent: #818cf8;                       /* text, icons, links */
+  --accent: #8d97fa;                       /* text, icons, links */
   --accent-hover: #a5b4fc;
   --accent-solid: #4f46e5;                 /* filled buttons */
   --accent-solid-hover: #4338ca;
@@ -37,13 +37,13 @@
   --blue: #60a5fa;
 
   /* Text */
-  --text-primary: #ededf3;
-  --text-secondary: #a0a0b2;
-  --text-muted: #6e6e82;
+  --text-primary: #f4f4f9;
+  --text-secondary: #b6b6c6;
+  --text-muted: #8c8ca0;
   --text-accent: var(--accent);
 
   /* Borders */
-  --border: #1f1f2b;
+  --border: #2a2a39;
   --border-hover: rgba(129, 140, 248, 0.35);
   --border-active: rgba(129, 140, 248, 0.55);
 
@@ -69,8 +69,8 @@
   --code-inline-fg: #a5b4fc;
 
   /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.5);
   --shadow-accent: 0 0 0 1px var(--border-hover);
 
@@ -83,51 +83,52 @@
   color-scheme: dark;
 }
 
+/* Soft greys rather than white, and near-black rather than black text: easier on the eyes for long reading */
 [data-theme='light'] {
-  --bg-base: #f7f7f9;
-  --bg-surface: #ffffff;
-  --bg-elevated: #ffffff;
-  --bg-hover: #f1f1f5;
-  --bg-active: #e8e8f0;
+  --bg-base: #e9e9ef;
+  --bg-surface: #f7f7fa;
+  --bg-elevated: #fcfcfd;
+  --bg-hover: #d5d5e1;
+  --bg-active: #c9c9d7;
 
-  --sidebar-bg: #fbfbfc;
-  --sidebar-border: #e7e7ee;
+  --sidebar-bg: #e3e3ea;
+  --sidebar-border: #c8c8d5;
 
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
+  --accent: #4840c9;
+  --accent-hover: #3b34ad;
   --accent-solid: #4f46e5;
   --accent-solid-hover: #4338ca;
-  --accent-light: rgba(79, 70, 229, 0.08);
+  --accent-light: rgba(72, 64, 201, 0.1);
   --accent-glow: rgba(79, 70, 229, 0.25);
-  --accent-green: #15803d;
-  --blue: #2563eb;
+  --accent-green: #166534;
+  --blue: #1d4fc4;
 
-  --text-primary: #111118;
-  --text-secondary: #52525e;
-  --text-muted: #7a7a88;
+  --text-primary: #1a1a23;
+  --text-secondary: #3f3f4c;
+  --text-muted: #535361;
 
-  --border: #e4e4eb;
+  --border: #c6c6d4;
   --border-hover: rgba(79, 70, 229, 0.35);
   --border-active: rgba(79, 70, 229, 0.55);
 
-  --success: #15803d;  --success-bg: rgba(22, 163, 74, 0.08);  --success-border: rgba(22, 163, 74, 0.22);
-  --warning: #a16207;  --warning-bg: rgba(202, 138, 4, 0.08);  --warning-border: rgba(202, 138, 4, 0.25);
-  --danger: #dc2626;   --danger-bg: rgba(220, 38, 38, 0.07);   --danger-border: rgba(220, 38, 38, 0.22);
-  --info: #2563eb;     --info-bg: rgba(37, 99, 235, 0.07);     --info-border: rgba(37, 99, 235, 0.22);
+  --success: #166534;  --success-bg: rgba(22, 163, 74, 0.08);  --success-border: rgba(22, 163, 74, 0.22);
+  --warning: #854d0e;  --warning-bg: rgba(202, 138, 4, 0.08);  --warning-border: rgba(202, 138, 4, 0.25);
+  --danger: #b91c1c;   --danger-bg: rgba(220, 38, 38, 0.07);   --danger-border: rgba(220, 38, 38, 0.22);
+  --info: #1d4fc4;     --info-bg: rgba(37, 99, 235, 0.07);     --info-border: rgba(37, 99, 235, 0.22);
   --neutral: #52525b;  --neutral-bg: rgba(82, 82, 91, 0.07);   --neutral-border: rgba(82, 82, 91, 0.18);
 
-  --nav-bg: rgba(255, 255, 255, 0.8);
+  --nav-bg: rgba(233, 233, 239, 0.85);
   --overlay: rgba(17, 17, 24, 0.4);
   --hero-glow: rgba(99, 102, 241, 0.12);
 
-  --code-bg: #0f0f17;
-  --code-border: #23232f;
+  --code-bg: #1c1c27;
+  --code-border: #2c2c3a;
   --code-inline-bg: rgba(79, 70, 229, 0.08);
-  --code-inline-fg: #4338ca;
+  --code-inline-fg: #3f37b3;
 
-  --shadow-sm: 0 1px 2px rgba(16, 16, 32, 0.06);
-  --shadow-md: 0 4px 16px rgba(16, 16, 32, 0.08);
-  --shadow-lg: 0 16px 48px rgba(16, 16, 32, 0.14);
+  --shadow-sm: 0 1px 3px rgba(16, 16, 32, 0.1);
+  --shadow-md: 0 6px 20px rgba(16, 16, 32, 0.12);
+  --shadow-lg: 0 16px 48px rgba(16, 16, 32, 0.2);
 
   color-scheme: light;
 }
@@ -148,6 +149,8 @@ body {
   font-size: 14px;
   line-height: 1.6;
 }
+
+input::placeholder, textarea::placeholder { color: var(--text-muted); }
 
 /* Headings use the display face everywhere */
 h1, h2, h3 {
@@ -413,8 +416,8 @@ h1, h2, h3 {
   }
 
   .sidebar-chat-item {
-    @apply flex items-center gap-2 px-3 py-1.5 rounded-md text-xs transition-all duration-150 cursor-pointer w-full;
-    color: var(--text-muted);
+    @apply flex items-center gap-2 px-3 py-1.5 rounded-md text-[13.5px] leading-5 transition-all duration-150 cursor-pointer w-full;
+    color: var(--text-secondary);
     padding-left: 2.5rem;
   }
   .sidebar-chat-item:hover {
@@ -431,6 +434,18 @@ h1, h2, h3 {
     color: var(--text-muted);
   }
 
+  /* ---- Profile menu (bottom of the sidebar) ---- */
+  .profile-button { @apply flex items-center gap-3 w-full px-2 py-2 rounded-xl transition-colors; }
+  .profile-button:hover, .profile-button:focus-visible, .profile-button[aria-expanded='true'] { background: var(--bg-hover); outline: none; }
+  .profile-menu {
+    @apply absolute inset-x-0 bottom-full mb-2 z-10 rounded-xl p-1;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+  }
+  .profile-menu-item { @apply flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-sm transition-colors; color: var(--text-primary); }
+  .profile-menu-item:hover, .profile-menu-item:focus-visible { background: var(--bg-hover); outline: none; }
+
   /* ---- Chat bubbles ---- */
   .chat-bubble-user {
     @apply text-sm leading-relaxed px-4 py-3 rounded-2xl rounded-br-sm max-w-[100%] ml-auto;
@@ -446,6 +461,39 @@ h1, h2, h3 {
     color: var(--text-primary);
     box-shadow: var(--shadow-sm);
   }
+
+  /* ---- Dashboard ---- */
+  .start-box {
+    @apply rounded-2xl transition-all duration-200;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
+  }
+  .start-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-light), var(--shadow-md); }
+
+  .start-option {
+    @apply inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors;
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+  .start-option:hover:enabled { color: var(--text-primary); background: var(--bg-hover); border-color: var(--border-hover); }
+  .start-option[aria-pressed='true']:enabled { color: var(--accent); background: var(--accent-light); border-color: var(--border-hover); }
+  .start-option:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Covers the page beside the sidebar while a folder is dragged over it */
+  .drop-overlay {
+    @apply fixed z-40 inset-4 rounded-2xl flex flex-col items-center justify-center text-center pointer-events-none;
+    left: calc(var(--sidebar-width) + 1rem);
+    background: var(--nav-bg);
+    backdrop-filter: blur(12px);
+    border: 2px dashed var(--accent);
+  }
+
+  /* A firmer line under the title than between the rows */
+  .recent-title { @apply px-3 pb-3 text-base font-semibold; color: var(--text-primary); border-bottom: 1px solid color-mix(in srgb, var(--text-muted) 55%, transparent); }
+  .recent-chat { @apply flex items-center gap-4 px-3 py-3.5 transition-colors; border-bottom: 1px solid var(--bg-active); }
+  li:last-child > .recent-chat { border-bottom: 0; }
+  .recent-chat:hover, .recent-chat:focus-visible { background: var(--bg-hover); outline: none; }
 
   /* ---- Repository chat ---- */
   /* One column for messages and the message box: readable text, and room for diffs */

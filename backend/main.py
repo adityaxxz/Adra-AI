@@ -43,11 +43,11 @@ from backend.background_tasks import task_manager, _indexing_message
 from backend.run_store import record_agent_run
 from backend.feedback_store import save_feedback
 from backend.online_eval import ON_THUMBS_DOWN, grade_run, grade_run_in_new_session, is_sampled
-from backend.guardrails import check_prompt, enforce_rate_limit
+from backend.guardrails import check_prompt, delete_sessions, enforce_rate_limit, request_allowance
 from backend.edit_review import apply_review
 from backend.other_files import files_left_out, load_other_files, pack_other_files, save_other_files
 from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
-from backend.chat_store import MAX_TITLE_CHARS, delete_chat, get_chat, list_chats, recent_history, rename_chat, save_chat
+from backend.chat_store import MAX_TITLE_CHARS, delete_chat, get_chat, list_chats, recent_chats, recent_history, rename_chat, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.scanner import IGNORE_DIRS, is_own_file, language_of
 from agent.repository.service import index_repository
@@ -421,6 +421,20 @@ async def get_current_user_endpoint(current_user: dict = Depends(get_current_use
     return current_user
 
 
+@app.get("/me/limits")
+async def get_my_limits(current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """What the user may still do. The same rules as POST /projects, /repositories and /upload-folder."""
+    created = (await db.execute(select(User.projects_created_count).where(User.id == current_user["sub"]))).scalar() or 0
+    providers = (await db.execute(select(Repository.provider).where(Repository.user_id == current_user["sub"]))).scalars().all()
+    is_admin = current_user.get("email", "").lower() in ADMIN_EMAILS
+    return {
+        "requests": await request_allowance(db, current_user["sub"]),
+        "can_create_project": is_admin or created < 1,
+        "can_add_github": is_admin or not any(p not in ("local", "generated") for p in providers),
+        "can_upload_folder": is_admin or "local" not in providers,
+    }
+
+
 # =========================
 # Projects Endpoints
 # =========================
@@ -647,18 +661,8 @@ async def delete_project(
     logger.info(f"Deleting project: {project.name}")
 
     try:
-        # First, delete all sessions that reference this project
-        # This resolves the foreign key constraint issue
-        sessions_result = await db.execute(
-            select(Session).where(Session.project_id == project_id)
-        )
-        sessions = sessions_result.scalars().all()
-        logger.info(f"Found {len(sessions)} sessions to delete")
-
-        for session in sessions:
-            await db.delete(session)
-            logger.info(f"Deleted session: {session.id}")
-
+        # First its sessions: they reference it
+        await delete_sessions(db, Session.project_id == project_id)
         await db.commit()
 
         # Now delete the project
@@ -1143,18 +1147,8 @@ async def delete_repository(
     logger.info(f"Deleting repository: {repository.name} (local_path={repository.local_path}, collection={repository.collection_name})")
 
     try:
-        # First, delete all sessions that reference this repository
-        # This resolves the foreign key constraint issue
-        sessions_result = await db.execute(
-            select(Session).where(Session.repository_id == repository_id)
-        )
-        sessions = sessions_result.scalars().all()
-        logger.info(f"Found {len(sessions)} sessions to delete")
-
-        for session in sessions:
-            await db.delete(session)
-            logger.info(f"Deleted session: {session.id}")
-
+        # First its sessions: they reference it
+        await delete_sessions(db, Session.repository_id == repository_id)
         await db.commit()
 
         # Delete Qdrant collection if exists
@@ -1192,7 +1186,7 @@ async def delete_repository(
         )
 
 
-# The browser checks these first, for a quick answer (frontend/api-client.ts); keep the two in step.
+# The browser checks these first, for a quick answer (frontend/lib/folder.ts); keep the two in step.
 MAX_UPLOAD_FILES = int(os.getenv("MAX_UPLOAD_FILES", "1000"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "25")) * 1024 * 1024
 
@@ -1354,6 +1348,12 @@ async def _announce_chat(user_id: str, repository_id: str, chat_id: str, origin:
     await manager.send_to_user(user_id, CHATS_CHANNEL, {
         "type": "chat_changed", "repository_id": repository_id, "chat_id": chat_id, "origin": origin,
     })
+
+
+@app.get("/chats/recent")
+async def list_recent_chats(current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """The user's latest chats across all their repositories, for the dashboard."""
+    return await recent_chats(db, user_id=current_user["sub"])
 
 
 @app.get("/repositories/{repository_id}/chats")

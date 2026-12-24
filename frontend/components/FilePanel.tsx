@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { ProjectDirectoryViewer } from './ProjectDirectoryViewer';
 import { languageOf } from '../lib/fileLanguage';
+import { defineEditorThemes, editorTheme } from '../lib/editorTheme';
 import { useTheme } from '../lib/theme';
 import { useEscape } from '../lib/useEscape';
 import { toast } from '../lib/toast';
@@ -126,7 +127,7 @@ export function FilePanel({ files, openFile, onOpenFile, onClose }: FilePanelPro
             path={openFile}
             language={languageOf(openFile)}
             value={content}
-            theme={theme === 'light' ? 'vs' : 'vs-dark'}
+            theme={editorTheme(theme)} beforeMount={defineEditorThemes}
             options={{
               readOnly: true, domReadOnly: true, minimap: { enabled: false }, fontSize: 12.5, lineNumbersMinChars: 3,
               scrollBeyondLastLine: false, wordWrap: 'on', automaticLayout: true, padding: { top: 10 }, renderLineHighlight: 'none',

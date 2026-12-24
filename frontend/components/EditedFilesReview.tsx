@@ -3,14 +3,13 @@
 import { useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { languageOf } from '../lib/fileLanguage';
+import { defineEditorThemes, editorTheme } from '../lib/editorTheme';
 import { useTheme } from '../lib/theme';
 
 // Monaco is large; load it only when a diff is first opened, and never on the server.
 const DiffEditor = dynamic(() => import('@monaco-editor/react').then(m => m.DiffEditor), {
   ssr: false,
-  loading: () => (
-    <div className="p-3 text-xs" style={{ color: 'var(--text-muted)' }}>Loading diff…</div>
-  ),
+  loading: () => null,   // FileDiff shows a placeholder
 });
 
 type Status = 'pending' | 'accepted' | 'rejected';
@@ -47,6 +46,77 @@ function lineChanges(before: string | null, after: string): { added: number; rem
   return { added: b.length - prev[b.length], removed: a.length - prev[b.length] };
 }
 
+const LINE_HEIGHT = 18;
+const FOLD_HEIGHT = 24;        // a "N hidden lines" bar
+const CONTEXT_LINES = 4;
+const REVEAL_ANYWAY_MS = 4000;
+
+/** One file's diff. Monaco first draws the whole file and folds the unchanged lines only once it has compared the two
+ *  versions, so it stays behind a placeholder of about the final height until then. */
+function FileDiff({ path, original, modified, changes, readOnly, onMount }: {
+  path: string; original: string; modified: string; changes: ReturnType<typeof lineChanges>; readOnly: boolean;
+  onMount: (editor: any) => void;
+}) {
+  const theme = useTheme();
+  const [ready, setReady] = useState(false);
+  const [height, setHeight] = useState(() => {
+    const all = Math.max(original.split('\n').length, modified.split('\n').length);
+    const shown = changes ? Math.min(changes.added + changes.removed + 2 * CONTEXT_LINES, all + changes.removed) : all;
+    return Math.min(Math.max(shown * LINE_HEIGHT + 2 * FOLD_HEIGHT, 60), 480);
+  });
+
+  const mounted = (editor: any) => {
+    onMount(editor);
+    const pane = editor.getModifiedEditor();
+    const fit = () => setHeight(Math.min(Math.max(pane.getContentHeight() + 4, 60), 480));
+    let revealed = false;
+    const reveal = () => {
+      if (revealed) return;
+      revealed = true;
+      // Two frames: the folding is applied just after the comparison is announced
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!editor.getModel()) return;   // closed meanwhile
+        fit();
+        pane.onDidContentSizeChange(fit);
+        setReady(true);
+      }));
+    };
+    editor.onDidUpdateDiff(reveal);
+    if (editor.getLineChanges()) reveal();
+    setTimeout(reveal, REVEAL_ANYWAY_MS);
+  };
+
+  return (
+    <div className="relative" style={{ height }}>
+      {!ready && <div className="absolute inset-0 p-3" role="status" aria-label="Loading the changes"><div className="skeleton h-full" /></div>}
+      <div style={{ visibility: ready ? 'visible' : 'hidden' }}>
+        <DiffEditor
+          height={height}
+          loading={null}
+          language={languageOf(path)}
+          theme={editorTheme(theme)} beforeMount={defineEditorThemes}
+          original={original}
+          modified={modified}
+          onMount={mounted}
+          options={{
+            // Show only what changed, with a few lines of context; the rest folds into "Show N hidden lines".
+            hideUnchangedRegions: { enabled: true, contextLineCount: CONTEXT_LINES, minimumLineCount: 3, revealLineCount: 20 },
+            // Inline only: in a chat-width card Monaco falls back to inline anyway.
+            renderSideBySide: false,
+            originalEditable: false,
+            readOnly,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            fontSize: 12,
+            renderOverviewRuler: false,
+            automaticLayout: true,
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function ActionButton({ label, color, disabled, onClick }: {
   label: string; color: string; disabled?: boolean; onClick: () => void;
 }) {
@@ -64,7 +134,6 @@ function ActionButton({ label, color, disabled, onClick }: {
 }
 
 export function EditedFilesReview({ editedFiles, originalFiles, review, onResolve }: Props) {
-  const theme = useTheme();
   const paths = Object.keys(editedFiles);
   const [open, setOpen] = useState<Set<string>>(() => new Set(paths.length === 1 ? paths : []));
   const [busy, setBusy] = useState(false);
@@ -74,7 +143,6 @@ export function EditedFilesReview({ editedFiles, originalFiles, review, onResolv
   const editors = useRef<Record<string, any>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   // Content height once Monaco has collapsed the unchanged regions (it changes as regions are expanded).
-  const [heights, setHeights] = useState<Record<string, number>>({});
 
   const statusOf = (p: string): Status => review?.[p] ?? 'pending';
   const pending = paths.filter(p => statusOf(p) === 'pending');
@@ -159,7 +227,6 @@ export function EditedFilesReview({ editedFiles, originalFiles, review, onResolv
           const isOpen = open.has(p);
           const c = counts[p];
           const original = originalFiles[p] ?? '';
-          const lines = Math.max(original.split('\n').length, (editedFiles[p] ?? '').split('\n').length);
           return (
             <div key={p} className="rounded-lg overflow-hidden"
               style={{ background: 'var(--bg-base)', border: '1px solid var(--border)' }}>
@@ -194,33 +261,13 @@ export function EditedFilesReview({ editedFiles, originalFiles, review, onResolv
                 )}
               </div>
               {isOpen && (
-                <DiffEditor
-                  height={heights[p] ?? Math.min(Math.max(lines * 19 + 24, 120), 420)}
-                  language={languageOf(p)}
-                  theme={theme === 'light' ? 'vs' : 'vs-dark'}
+                <FileDiff
+                  path={p}
                   original={original}
                   modified={drafts[p] ?? editedFiles[p] ?? ''}
-                  onMount={editor => {
-                    editors.current[p] = editor;
-                    const modified = editor.getModifiedEditor();
-                    const fit = () =>
-                      setHeights(h => ({ ...h, [p]: Math.min(Math.max(modified.getContentHeight() + 4, 60), 480) }));
-                    modified.onDidContentSizeChange(fit);
-                    fit();
-                  }}
-                  options={{
-                    // Show only what changed, with a few lines of context; the rest folds into "Show N hidden lines".
-                    hideUnchangedRegions: { enabled: true, contextLineCount: 4, minimumLineCount: 3, revealLineCount: 20 },
-                    // Inline only: in a chat-width card Monaco falls back to inline anyway.
-                    renderSideBySide: false,
-                    originalEditable: false,
-                    readOnly: status !== 'pending',   // hand-edit only while undecided
-                    minimap: { enabled: false },
-                    scrollBeyondLastLine: false,
-                    fontSize: 12,
-                    renderOverviewRuler: false,
-                    automaticLayout: true,
-                  }}
+                  changes={c}
+                  readOnly={status !== 'pending'}   // hand-edit only while undecided
+                  onMount={editor => { editors.current[p] = editor; }}
                 />
               )}
             </div>

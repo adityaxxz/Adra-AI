@@ -27,6 +27,12 @@ export interface ChatSummary {
   title: string;       // auto-generated from first user message
 }
 
+export interface RecentChat extends ChatSummary {
+  repositoryId: string;
+  repositoryName: string;
+  updatedAt: string;
+}
+
 export interface ChatSession extends ChatSummary {
   messages: ChatMessage[];
 }
@@ -127,6 +133,12 @@ export async function listChats(repoId: string): Promise<ChatSummary[]> {
   } catch {
     return local;
   }
+}
+
+/** The latest chats across all repositories. */
+export async function listRecentChats(): Promise<RecentChat[]> {
+  await saving;
+  return chatsAPI.recent();
 }
 
 /** One chat with its messages, or null if there is none with that id. Throws if the server can't be reached. */
