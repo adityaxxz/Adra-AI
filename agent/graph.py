@@ -5,6 +5,7 @@ import logging
 from typing import Optional
 from langsmith import traceable
 from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, explainer_prompt
+from agent.repository.named_files import SHORT_QUESTION_WORDS, named_files_context
 from agent.repository.service import search_repository
 from agent.state import Plan, TaskPlan, Architect, EditPlan, CoderState, CoderOutput, IntegrationResult
 from langgraph.constants import START, END
@@ -16,10 +17,6 @@ from agent.progress import report_progress
 from agent.guardrails import redact_new_secrets
 
 logger = logging.getLogger(__name__)
-
-# A follow-up this short ("explain that in more detail") rarely names what it is about, so the code search
-# gets the question before it as well.
-SHORT_QUESTION_WORDS = 12
 
 # How the Explainer says "this is a change, not a question" (see explainer_prompt), whatever markdown it puts around it.
 EDIT_REQUEST = re.compile(r"^[\s`*]*\[EDIT_REQUEST\][\s`*:]*")
@@ -385,12 +382,15 @@ def repository_agent(state: dict, required: bool = False):
             query = f"{previous}\n{query}"
         results = search_repository(query, collection_name=collection_name)
 
-        context = "\n\n".join(
+        # Files the question names go first; what search found in one that is there in full would only repeat it
+        named = state.get("named_files") or []
+        in_full = {f["path"] for f in named if f["whole"]}
+        context = "\n\n".join([named_files_context(named)] * bool(named) + [
             f"""
                 FILE: {r.file_path}
 
                 {r.content}
-            """ for r in results)
+            """ for r in results if r.file_path.replace("\\", "/") not in in_full])
 
     except Exception as e:
         if required:

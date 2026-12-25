@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 import backend.main as M
 from backend import online_eval as OE
 from backend import run_store
-from backend.db_models import EvalResult, Repository, Session, SessionMode, User, UserRole
+from backend.db_models import AgentRun, EvalResult, Repository, Session, SessionMode, User, UserRole
 from evals.evaluators.outcome import Outcome
 
 integration = pytest.mark.integration
@@ -81,6 +81,19 @@ async def test_a_qa_run_is_graded_on_its_answer_and_the_code_retrieval_finds(db_
     assert case["prompt"] == "what does it do?" and seen == {"question": "what does it do?", "collection": "repo_r1"}
     assert (stored.trigger, stored.passed, stored.score, stored.evaluator_name) == ("sample", True, 0.9, "judge:stub-judge")
     assert "correctness=5" in stored.rationale
+
+
+@integration
+async def test_an_answer_about_a_named_file_is_graded_against_that_file(db_session_maker):
+    judge = StubJudge()
+    async with db_session_maker() as db:
+        run_id = await _seed(db, result={"success": True, "answer": "It decides who won."})
+        (await db.get(AgentRun, run_id)).user_prompt = "what does script.js do?"
+        (await db.get(Repository, "r1")).files = {"script.js": "function checkWin() {}"}
+        await db.commit()
+        await OE.grade_run(db, run_id, "sample", judge=judge, retrieve=lambda q, c: "FILE: other.py")
+    context = judge.calls[0][3]
+    assert "function checkWin() {}" in context and "FILE: other.py" in context
 
 
 @integration

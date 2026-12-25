@@ -38,6 +38,7 @@ _INTERNAL_STATE_KEYS = {
     "retrieved_context",
     "history",
     "previous_question",
+    "named_files",
 }
 
 
@@ -423,6 +424,7 @@ class BackgroundTaskManager:
         recursion_limit: int = 100,
         history: str = "",
         previous_question: str = "",
+        named_files: Optional[list] = None,
     ) -> Dict:
         """Execute question answering agent in background."""
         reporter = ProgressReporter(session_id)
@@ -470,6 +472,7 @@ class BackgroundTaskManager:
                 _progress_sender(session_id, loop),
                 history,
                 previous_question,
+                named_files,
             )
             metrics = result.pop("_metrics", None)
             if metrics:
@@ -519,6 +522,7 @@ class BackgroundTaskManager:
         on_progress: Optional[Callable[[str], None]] = None,
         history: str = "",
         previous_question: str = "",
+        named_files: Optional[list] = None,
     ) -> Dict:
         """Synchronous wrapper for question answering agent. Runs in a worker
         thread; see `_run_project_generation_agent` for why context binding
@@ -536,6 +540,7 @@ class BackgroundTaskManager:
                 "session_id": session_id,
                 "history": history,                       # what was said before in this chat (backend/chat_store.py)
                 "previous_question": previous_question,
+                "named_files": named_files,               # files the question names (agent/repository/named_files.py)
             }
 
             result = agent.invoke(

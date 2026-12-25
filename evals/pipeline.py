@@ -28,9 +28,13 @@ class LivePipeline:
             collection_name=collection, recursion_limit=self.recursion_limit))
 
     def answer(self, case: dict, workdir: Path, session_id: str, collection: str) -> dict:
+        from agent.repository.named_files import named_files
+        from agent.repository.scanner import scan_repository
+
+        files = {f.path.replace("\\", "/"): f.content for f in scan_repository(str(workdir))}
         return asyncio.run(self.tm.execute_question_answering(
             session_id=session_id, user_prompt=case["prompt"], repo_path=str(workdir),
-            collection_name=collection, recursion_limit=self.recursion_limit))
+            collection_name=collection, recursion_limit=self.recursion_limit, named_files=named_files(case["prompt"], files)))
 
     def index(self, fixture_dir: Path, collection: str) -> None:
         from agent.repository.service import index_repository

@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from sqlalchemy import select
 
+from agent.repository.named_files import named_files, named_files_context
 from backend.db_models import AgentRun, EvalResult, Repository, Session
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,9 @@ async def grade_run(db, run_id: str, trigger: str, *, judge=None, retrieve: Opti
                 repo = await db.get(Repository, session.repository_id)
                 if repo is not None:
                     context = await asyncio.to_thread(retrieve or _default_retrieve, run.user_prompt, repo.collection_name)
+                    # What the answer was based on, or a correct one about a named file is judged as unsupported
+                    named = named_files_context(named_files(run.user_prompt, repo.files))
+                    context = "\n\n".join(filter(None, [named, context]))
             outcome = await asyncio.to_thread(judge.judge_answer, case, result.get("answer") or "", context)
         elif run.mode == "editing":
             before = result.get("original_files") or {}

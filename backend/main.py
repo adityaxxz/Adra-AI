@@ -52,6 +52,7 @@ from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_u
 from backend.body_limit import BodyLimit
 from backend.chat_store import MAX_TITLE_CHARS, delete_chat, get_chat, list_chats, recent_chats, recent_history, rename_chat, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
+from agent.repository.named_files import named_files
 from agent.repository.scanner import IGNORE_DIRS, is_own_file, language_of
 from agent.repository.service import index_repository
 from backend.rate_limit import limiter, RATE_LIMITS, rate_limit_handler
@@ -1569,6 +1570,7 @@ async def _run_generation_task(
     recursion_limit: int,
     history: str = "",
     previous_question: str = "",
+    files_named: Optional[list] = None,
 ):
     """Run the agent pipeline and persist its result. Executed as a FastAPI
     background task (after the /generate response is already sent) because
@@ -1645,6 +1647,7 @@ async def _run_generation_task(
                     recursion_limit=recursion_limit,
                     history=history,
                     previous_question=previous_question,
+                    named_files=files_named,
                 )
 
             # Keep what the run cost/did, for evaluation. Never raises (see run_store).
@@ -1739,6 +1742,7 @@ async def start_generation(
 
     project_root = repo_path = collection_name = None
     history = previous_question = ""
+    files_named = None
     try:
         if request.mode == SessionMode.GENERATION:
             # Where the run writes. Named by the server: a run saves every file it finds in there to the user's project.
@@ -1748,12 +1752,14 @@ async def start_generation(
         else:
             repository = (await db.execute(select(Repository).where(Repository.id == request.repository_id))).scalar_one()
             collection_name = repository.collection_name
-            if request.mode == SessionMode.EDITING:   # a question only reads the search index
+            if request.mode == SessionMode.EDITING:   # a question only reads the search index and the saved files
                 repo_path = await _repository_folder(db, repository)
-            elif request.chat_id:
-                chat = await get_chat(db, chat_id=request.chat_id, user_id=current_user["sub"], repository_id=request.repository_id)
-                if chat:
-                    history, previous_question = recent_history(chat.messages)
+            else:
+                if request.chat_id:
+                    chat = await get_chat(db, chat_id=request.chat_id, user_id=current_user["sub"], repository_id=request.repository_id)
+                    if chat:
+                        history, previous_question = recent_history(chat.messages)
+                files_named = named_files(request.prompt, repository.files, previous_question)
     except Exception:
         await end_failed_run(session_id, request.project_id)
         raise
@@ -1773,6 +1779,7 @@ async def start_generation(
         recursion_limit=RECURSION_LIMIT,
         history=history,
         previous_question=previous_question,
+        files_named=files_named,
     )
 
     return {
