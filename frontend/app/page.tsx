@@ -75,7 +75,7 @@ const MODES = [
 const COMPARISON = [
   ["Codebase awareness", "Sliding window context only", "Full AST-parsed, semantically indexed repository"],
   ["Indexing efficiency", "Re-embeds everything on each run", "SHA256 hash-based incremental indexing - 90%+ cost reduction"],
-  ["Chunking strategy", "Naive character counts (cuts functions and classes in half)", "Supports 16 programming languages with code-aware chunking (respects class & function boundaries)"],
+  ["Chunking strategy", "Naive character counts (cuts functions and classes in half)", "Code-aware chunking for 15 programming languages (respects class & function boundaries)"],
   ["Code structure", "One model, one pass", "7 specialized LangGraph agents with schema-checked handoffs"],
   ["Cross-file consistency", "No cross-file validation", "Integrator agent does a full codebase validation pass post-generation"],
   ["Real-time visibility", "Spinner until done", "WebSocket-streamed per-agent execution logs to UI in real time"],

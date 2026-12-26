@@ -179,10 +179,10 @@ flowchart LR
 
 ### Repository-Aware Features
 - **Repository scanning** — Indexes 16 programming languages (Python, JavaScript, TypeScript, Go, Java, Kotlin, Scala, Swift, C, C++, C#, Rust, Ruby, PHP, Lua, Dart) plus HTML, CSS, Markdown, JSON, SQL, shell and common config files
-- **Structure-Aware Code Chunking** — Dedicated parsers for Python (AST), JavaScript/TypeScript, HTML, CSS, JSON and Markdown; other languages are split between functions and classes. Splitting time grows in step with file size, so one odd file can't stall the server
+- **Structure-Aware Code Chunking** — Dedicated parsers for Python (AST), JavaScript/TypeScript, HTML, CSS, JSON and Markdown; most other languages are split between functions and classes. Splitting time grows in step with file size, so one odd file can't stall the server
 - **Whole-file Fallback Chunks** — Files ≤80 lines always receive an additional whole-file chunk to guarantee complete content retrieval for small modules
 - **SHA256 Incremental Indexing** — File hashing pipeline to only re-index new/modified files, optimizing performance and vector store writes
-- **Cost-Optimized Vector Operations** — Avoids duplicate embedding API calls, saving over 90% in costs and time on routine updates
+- **Cost-Optimized Vector Operations** — Only changed code is embedded again: 96% fewer embeddings than re-indexing in full, measured by replaying 141 commits of this repository
 - **Garbage Collection** — Chunks of files that were deleted from the codebase are removed from the index, and deleting a repository removes its whole index and files (retried later if the vector store can't be reached)
 - **Google Gemini Embeddings** — Uses `models/gemini-embedding-001` via `GoogleGenerativeAIEmbeddings` for high-quality dense vector representations of code
 - **Deterministic Chunk IDs** — UUID5-based deterministic point IDs ensure idempotent upserts, preventing duplicate vectors on repeated indexing
@@ -344,13 +344,13 @@ Files are split along their structure instead of at fixed character counts:
 - **CSS**: Chunks at the rule level (selectors and at-rules).
 - **Markdown**: Section-based chunking by headers.
 - **JSON**: Parser targeting top-level keys.
-- **Other languages** (Go, Java, Rust, C/C++, C#, Ruby, PHP, ...): Split between classes and functions with LangChain's language-aware splitter; formats it doesn't know (YAML, SQL, shell, ...) are cut at blank lines.
+- **Other languages** (Go, Java, Rust, C/C++, C#, Ruby, PHP, ...): Split between classes and functions with LangChain's language-aware splitter; ones it doesn't know (Dart, YAML, SQL, shell, ...) are cut at blank lines.
 - **Not embedded**: Lock files and minified files are kept in the repository but not indexed.
 - **Whole-file Chunks**: Files ≤80 lines receive an additional whole-file chunk to guarantee full-content retrieval for small modules.
 
 ### Cost-Optimized Incremental Indexing
 - **SHA256 Incremental Indexing**: Files are hashed using SHA256 to detect local changes.
-- **90%+ Cost Reduction**: By comparing live file hashes against stored vector metadata, unchanged files are completely skipped. This avoids redundant embedding API calls, reducing embedding costs and repository indexing time by over 90% on routine updates.
+- **96% Fewer Embeddings**: Unchanged files are skipped by comparing their hashes with the stored ones, and in a changed file only the pieces that differ are embedded again. Replaying the 141 commits of this repository that changed indexed files needed 5,524 embeddings instead of 142,777.
 - **Garbage Collection of Deleted Code**: Each indexing run compares the files on disk with those in the index and deletes the vectors of files that are gone.
 - **Idempotent Upserts**: UUID5-based deterministic point IDs prevent duplicate vectors on repeated indexing runs.
 
