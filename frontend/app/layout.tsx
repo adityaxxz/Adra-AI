@@ -26,8 +26,7 @@ export const metadata: Metadata = {
   title: "Adra-AI — AI Codebase Intelligence",
   description: "Generate full-stack applications, edit existing repositories, and get intelligent code assistance powered by advanced AI agents.",
   icons: {
-    icon: "/favicon.ico",
-    shortcut: "/favicon-16x16.png",
+    icon: { url: "/favicon.ico?v=2", sizes: "16x16 24x24 32x32 48x48 64x64" },   // raise v when it changes: browsers keep the old one
     apple: "/apple-touch-icon.png",
   },
   manifest: "/manifest.webmanifest",
@@ -45,8 +44,6 @@ export default function RootLayout({
         {/* The site has its own dark theme; this tells the Dark Reader extension not to recolour it */}
         <meta name="darkreader-lock" />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <link rel="icon" href="/favicon.ico" />
-        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <script
           dangerouslySetInnerHTML={{
             __html: `
