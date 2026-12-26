@@ -46,8 +46,8 @@ const AGENT_BADGE: Record<string, string> = {
 
 const METRICS = [
   { value: "90%+", label: "Indexing cost reduction", note: "from SHA256 incremental indexing" },
-  { value: "7+", label: "Languages supported", note: "including Python, TS, JS, Go" },
-  { value: "5", label: "Specialized agents", note: "in a LangGraph StateGraph" },
+  { value: "16", label: "Programming languages", note: "including Python, TS, JS, Go" },
+  { value: "7", label: "Specialized agents", note: "in three LangGraph workflows" },
   { value: "3", label: "Operation modes", note: "Build, Edit, or Q&A" },
 ];
 
@@ -75,8 +75,8 @@ const MODES = [
 const COMPARISON = [
   ["Codebase awareness", "Sliding window context only", "Full AST-parsed, semantically indexed repository"],
   ["Indexing efficiency", "Re-embeds everything on each run", "SHA256 hash-based incremental indexing - 90%+ cost reduction"],
-  ["Chunking strategy", "Naive character counts (cuts functions and classes in half)", "Supports 7+ languages with code-aware chunking (respects class & function boundaries)"],
-  ["Code structure", "One model, one pass", "5 specialized LangGraph agents with typed state propagation"],
+  ["Chunking strategy", "Naive character counts (cuts functions and classes in half)", "Supports 16 programming languages with code-aware chunking (respects class & function boundaries)"],
+  ["Code structure", "One model, one pass", "7 specialized LangGraph agents with schema-checked handoffs"],
   ["Cross-file consistency", "No cross-file validation", "Integrator agent does a full codebase validation pass post-generation"],
   ["Real-time visibility", "Spinner until done", "WebSocket-streamed per-agent execution logs to UI in real time"],
   ["Multi-tenancy", "Single-user demo", "PostgreSQL-backed user isolation with OAuth and project management"],
@@ -84,10 +84,10 @@ const COMPARISON = [
 
 const STACK = [
   { name: "LangGraph", role: "Agent orchestration", desc: "Manages cyclic graphs, loops, and agent shared state with full conditional branching controls.", icon: Workflow },
-  { name: "Qdrant", role: "Vector store + RAG", desc: "Dense semantic matching engine. Stores code node AST chunks and performs hybrid text search.", icon: Database },
+  { name: "Qdrant", role: "Vector store + RAG", desc: "Dense semantic matching engine. Stores the code in pieces and finds the relevant ones by meaning.", icon: Database },
   { name: "FastAPI", role: "Async REST + WebSocket", desc: "High-performance Python backend coordinating state transfers and streaming real-time agent logs.", icon: Server },
-  { name: "Next.js 14", role: "Frontend App Router", desc: "React server components render fast layouts. Handles auth and streams WebSocket updates.", icon: Layers },
-  { name: "Gemini + Groq API Models", role: "Primary LLM", desc: "High token context limits with extremely low inference speeds for repository ingestion.", icon: Cpu },
+  { name: "Next.js 16", role: "Frontend App Router", desc: "React 19 interface with chat, file viewer and diff review. Handles auth and streams WebSocket updates.", icon: Layers },
+  { name: "Groq + Gemini", role: "Language models", desc: "Groq runs the agents with fast inference. Gemini creates the code embeddings and takes over when Groq is unavailable.", icon: Cpu },
   { name: "PostgreSQL", role: "Multi-tenant persistence", desc: "Holds workspace, users, and execution logs. Built with transactional safety guarantees.", icon: Database },
   { name: "Docker", role: "Containerized deploy", desc: "Guarantees reproducible runtime execution across local, staging, and production environments.", icon: Boxes },
   { name: "OAuth 2.0", role: "Google + GitHub auth", desc: "Secure multi-tenant credentials mapping workspace access to team repository nodes.", icon: Lock },

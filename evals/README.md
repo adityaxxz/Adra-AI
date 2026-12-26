@@ -8,7 +8,7 @@ agents better or worse?" with numbers instead of impressions.
 evals/
   datasets/{generation,editing,qa}.yaml   the cases (hand-written + seeded; see `source`)
   fixtures/<name>/                        small repos that editing and Q&A cases run against
-  evaluators/                             structural.py (no LLM) · retrieval.py · judge.py (Gemini 2.5 Flash)
+  evaluators/                             structural.py (no LLM) · retrieval.py · judge.py (Gemini 3.5 Flash-Lite)
   run_eval.py                             CLI harness          calibrate_judge.py   checks the judge itself
   export_seeds.py                         real prompts from agent_runs -> candidates for review
 ```
@@ -27,10 +27,10 @@ python -m evals.run_eval --judge-all                    # also judge cases that 
 python -m evals.calibrate_judge                          # does the judge agree with labelled good/bad outputs?
 ```
 
-**Keys and judge.** If `GROQ_API_KEY_TEST` / `GOOGLE_API_KEY_TEST` are set (e.g. in `.env`), the evals use them instead of the app's keys (`evals/keys.py`). The judge is `gemini-3.5-flash-lite` (20/20 on calibration, 500 requests/day free); the 2.5 models are closed to new Google accounts.
+**Keys and judge.** If `GROQ_API_KEY_TEST` / `GOOGLE_API_KEY_TEST` are set (e.g. in `.env`), the evals use them instead of the app's keys (`evals/keys.py`). The judge is `gemini-3.5-flash-lite` (20/20 on calibration, 500 requests/day free); the 2.5 models are closed to new Google accounts. The Gemini backup the app uses when Groq can't answer is off here, so every case measures the same model.
 
-**Provider limits are real.** Gemini's free tier allows roughly 20 requests per day *per model* (a calibration run
-alone uses them all) and Groq's on-demand tier 8,000 tokens/minute for `gpt-oss-120b`. The harness re-runs a case
+**Provider limits are real.** Gemini's free tier allows the judge 500 requests a day and 15 a minute, and Groq's
+allows `gpt-oss-120b` 8,000 tokens a minute and 200,000 a day (about two full runs). The harness re-runs a case
 that dies on a rate limit (`--infra-retries`, default 2, recorded in the report), stops asking a judge whose daily
 quota is gone and reports those cases as *unavailable* rather than judged, and saves the report after every case.
 
@@ -49,7 +49,7 @@ a temp directory and a timeout, but it is *not* a sandbox. Leave it off if you d
 | Editing | the right files changed · **files that shouldn't change are byte-identical** · existing functions survive · nothing deleted | no |
 | Executable (`--exec`) | the case's own assertions run against the output | no |
 | Retrieval (Q&A) | hit@k, recall, MRR of the chunks the agent saw vs the file that holds the answer (advisory) | no |
-| Judge | correctness / completeness / instruction-following (code), faithfulness / correctness / relevance + hallucination (answers) — each 1-5, all must be ≥ 4 | Gemini 2.5 Flash |
+| Judge | correctness / completeness / instruction-following (code), faithfulness / correctness / relevance + hallucination (answers) — each 1-5, all must be ≥ 4 | Gemini 3.5 Flash-Lite |
 
 A case **passes** when no required check fails. Pipeline crashes are `error`s and count *against* the pass rate.
 Structural and judge pass rates are reported separately because the judge is the noisier signal.

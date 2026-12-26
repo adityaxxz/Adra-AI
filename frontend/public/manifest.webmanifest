@@ -1,7 +1,7 @@
 {
-  "name": "Image to Favicon From Poper",
-  "short_name": "Image to Favicon From Poper",
-  "description": null,
+  "name": "Adra-AI",
+  "short_name": "Adra-AI",
+  "description": "Build apps, edit repositories and ask questions about your code",
   "dir": "auto",
   "lang": "en-US",
   "display": "standalone",

@@ -1,7 +1,7 @@
 [project]
 name = "adra-ai"
 version = "0.1.0"
-description = "Add your description here"
+description = "Multi-agent coding assistant that builds new projects, edits existing repositories and answers questions about them"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

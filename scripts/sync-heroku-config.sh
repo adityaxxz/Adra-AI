@@ -16,9 +16,9 @@ fi
 
 VARS_TO_SYNC=(
   # NOTE: DATABASE_URL and POSTGRES_PASSWORD are intentionally NOT listed here.
-  # DATABASE_URL is auto-set by the Heroku Postgres addon — pushing a local value
-  # here would overwrite it with the wrong (droplet/local) connection string.
-  # POSTGRES_PASSWORD is a droplet/local-only var not read by the backend on Heroku.
+  # DATABASE_URL is the Neon connection string, set on Heroku by hand — pushing a local value
+  # here would overwrite it with the wrong (local) connection string.
+  # POSTGRES_PASSWORD is a local-only var not read by the backend on Heroku.
   QDRANT_URL
   QDRANT_API_KEY
   # SECRET_KEY isn't either: an old one in .env.prod would replace the live key and sign everyone out.

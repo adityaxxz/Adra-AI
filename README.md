@@ -5,22 +5,22 @@
 [![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent%20Orchestration-purple?style=for-the-badge)](https://langchain-ai.github.io/langgraph/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com/)
 
-A multi-agent Codebase Intelligence platform that turns natural-language prompts into working codebases or edits existing repositories. Built with [LangGraph](https://langchain-ai.github.io/langgraph/) and LangChain, Adra-AI features a modern web application with real-time updates and operates in a dual-graph workflow architecture:
+A multi-agent Codebase Intelligence platform that turns natural-language prompts into working codebases or edits existing repositories. Built with [LangGraph](https://langchain-ai.github.io/langgraph/) and LangChain, it is a web application with live progress and three workflows, each its own graph:
 
 1. **Project Generation** — Creates new projects from scratch using a four-stage pipeline (Planner → Architect → Coder → Integrator) without repository context.
 2. **Repository-Aware Editing** — Edits existing repositories using a repository-aware graph (Repository Agent → Edit Planner → Coder → Integrator) backed by context-aware RAG.
-3. **Question Answering** — Asks questions about codebases without making changes using specialized explainer agents.
+3. **Question Answering** — Answers questions about a repository without changing it (Repository Agent → Explainer).
 
 ## Architecture
 
-Adra-AI now features a full SaaS architecture with:
+Adra-AI is a multi-user web application:
 
 - **Backend**: FastAPI on Heroku (container stack, Basic dyno), PostgreSQL on Neon, Qdrant Cloud
 - **Frontend**: Next.js with React, TypeScript, and Tailwind CSS (Vercel)
 - **Authentication**: OAuth 2.0 (Google & GitHub)
 - **Real-time Updates**: WebSocket support with server-side keepalive pings (Heroku 55s timeout mitigation)
 - **Observability**: LangSmith and Langfuse tracing, per-run token/cost/latency metrics, and an evaluation suite with online LLM-judge grading
-- **Deployment**: Heroku container stack (`git push heroku main`) + Vercel (frontend, deploys from GitHub)
+- **Deployment**: Heroku container stack (`git push heroku main`) + Vercel (deploys from GitHub once the CI checks pass)
 
 ### Architecture Diagram
 
@@ -153,22 +153,23 @@ flowchart LR
     C --> D
 ```
 
-1. **Repository Agent** — Retrieves relevant code snippets from the indexed repository based on the question
-2. **Explainer Agent** — Analyzes the retrieved context and provides accurate answers about the codebase without making changes
+1. **Repository Agent** — Retrieves relevant code snippets from the indexed repository based on the question. When the question names a file ("what does script.js do?"), the file itself is included too (up to 3 files and 8,000 characters), because search alone can return only small pieces of it
+2. **Explainer Agent** — Answers from that code without making changes. It sees the last three answered questions of the chat, so follow-ups like "explain that in more detail" work. If the message asks for a change instead, it offers to run it in Edit mode
 
 ## Features
 
 ### Core Features
-- **Dual-Graph Workflow Architecture** — Multi-agent system separating scratch project generation from repository-aware editing to reduce execution complexity
-- **Pydantic-Enforced Structured Outputs** — Every agent uses `llm.with_structured_output(schema, method="json_schema")` to guarantee type-safe, schema-validated LLM responses, eliminating hallucinated or malformed outputs from reaching file I/O
+- **Separate workflows** — Generation, editing and question answering are separate LangGraph graphs built from seven agents, so each runs only the steps it needs
+- **Pydantic-Enforced Structured Outputs** — Every agent that plans or writes files uses `llm.with_structured_output(schema, method="json_schema")`, so a malformed response is retried instead of reaching file I/O
 - **Structured planning** — Pydantic schemas enforcing consistent plans, task breakdowns, and validation
 - **Step-by-step implementation** — Builds each file in dependency order with live context from prior files
 - **Cross-file integration pass** — Post-coder optimization to resolve cross-file import, export, and route mismatch bugs
-- **Context & Token Management** — Smart context truncation (4,000 chars for repo context, 8,000 chars for project context) to prevent token overflow
-- **Throttling & Fault Tolerance** — A 2.1 s minimum interval between LLM calls, up to 5 retries, and provider rate limits (429s with a short retry hint, e.g. Groq's tokens-per-minute cap) waited out instead of failing the run; daily quotas fail fast with a clear message
-- **Iterative Loop Limits** — Caps recursion depth at 100 steps to prevent infinite execution loops during agent runs
+- **Context & Token Management** — Prompt context is cut to fixed budgets (4,000–6,000 characters of retrieved code, 8,000 of project files) so requests stay within the provider's token limits
+- **Throttling & Fault Tolerance** — A minimum interval between LLM calls (2.1 s by default, 0.5 s in production), up to 5 retries, and provider rate limits (429s with a short retry hint, e.g. Groq's tokens-per-minute cap) waited out instead of failing the run; daily quotas fail fast with a clear message
+- **Backup model** — When a request is too large for Groq, its daily quota is used up or it is down, Gemini (`gemini-3.5-flash-lite`) answers instead. If the final check can't run, the finished files are kept and the user is told
+- **Run limits** — A run may write at most 15 files and take at most 100 graph steps
 - **Pluggable LLM backend** — Swap between Google Gemini, Groq, and NVIDIA NIM models via a single `LLM_PROVIDER` environment variable (production runs Groq `openai/gpt-oss-120b`)
-- **Sandboxed File I/O** — All agent file operations are path-validated within a configurable project root to prevent directory traversal
+- **Path-checked file access** — Agents read and write only inside the run's own folder, which the server names; paths that lead outside it are refused
 
 ### Observability & Debugging
 - **LangSmith Integration** — Full end-to-end tracing of every LLM call, agent node transition, tool invocation, and graph traversal across all three pipeline modes. Enables real-time debugging, latency profiling, token usage analysis, and run replay directly from the LangSmith dashboard
@@ -177,35 +178,50 @@ flowchart LR
 - **Structured Logging** — Centralized `logging` module across all backend modules with standardized JSON error response shapes via `error_handlers.py`
 
 ### Repository-Aware Features
-- **Repository scanning** — Automatically scans repositories for supported file types (Python, JavaScript, TypeScript, HTML, CSS, Markdown, JSON, Go)
-- **Structure-Aware Code Chunking** — Custom syntax-aware chunker supporting 9 file extensions / 7 core programming languages (AST-based for Python, regex for JS/TS)
+- **Repository scanning** — Indexes 16 programming languages (Python, JavaScript, TypeScript, Go, Java, Kotlin, Scala, Swift, C, C++, C#, Rust, Ruby, PHP, Lua, Dart) plus HTML, CSS, Markdown, JSON, SQL, shell and common config files
+- **Structure-Aware Code Chunking** — Dedicated parsers for Python (AST), JavaScript/TypeScript, HTML, CSS, JSON and Markdown; other languages are split between functions and classes. Splitting time grows in step with file size, so one odd file can't stall the server
 - **Whole-file Fallback Chunks** — Files ≤80 lines always receive an additional whole-file chunk to guarantee complete content retrieval for small modules
 - **SHA256 Incremental Indexing** — File hashing pipeline to only re-index new/modified files, optimizing performance and vector store writes
 - **Cost-Optimized Vector Operations** — Avoids duplicate embedding API calls, saving over 90% in costs and time on routine updates
-- **Garbage Collection** — Background tasks to remove orphaned code chunks when files are deleted from the codebase using symmetric-difference comparison
+- **Garbage Collection** — Chunks of files that were deleted from the codebase are removed from the index, and deleting a repository removes its whole index and files (retried later if the vector store can't be reached)
 - **Google Gemini Embeddings** — Uses `models/gemini-embedding-001` via `GoogleGenerativeAIEmbeddings` for high-quality dense vector representations of code
 - **Deterministic Chunk IDs** — UUID5-based deterministic point IDs ensure idempotent upserts, preventing duplicate vectors on repeated indexing
 - **Embedding generation** — Generates vector embeddings for semantic search
 - **Vector store** — Qdrant-backed persistent storage for code chunks and embeddings with payload indexing on `file_path` for fast filtered deletions
 - **Semantic search** — Retrieves relevant code snippets based on natural language queries
-- **GitHub integration** — Clone and index GitHub repositories automatically
+- **Resumable indexing** — Files are embedded and stored one at a time, so indexing that stops on a rate limit continues where it left off; after an edit only the changed files are re-indexed
+- **GitHub integration** — Clone and index public GitHub repositories automatically
 - **Context-aware planning** — Leverages existing code patterns and structure when planning changes
 
-### SaaS Platform Features
+### Web App
+- **One start box** — Describe an app to build, paste a GitHub link, or drop a folder anywhere on the dashboard; recent chats are listed below it
+- **Chat-style pages** — A build shows its files as they are written, then carries on as a chat about the finished project. Files open beside the chat, and file names in answers are clickable
+- **Saved chats** — Chats are stored in the user's account, can be searched and renamed, and stay in sync between browsers
+- **Edit review** — Every edit is shown as a per-file diff with Accept / Reject; rejecting restores the original file (or removes a file the run created)
+- **Phone layout, light and dark themes** — On narrow screens the sidebar becomes a drawer and files open full screen
+- **Downloads** — Download any project or repository as a zip, images and other non-code files included
+
+### Platform
 - **OAuth authentication** — Secure sign-in with Google and GitHub; JWTs signed with HS256 via `PyJWT`, valid for 7 days
 - **User management** — Multi-tenant support with user-specific projects and repositories; role-based access (`UserRole.USER` / `UserRole.ADMIN`)
-- **Admin bypass** — Configurable `ADMIN_EMAILS` list to exempt specific accounts from the project and repository count limits (the per-user request limits below apply to everyone)
+- **Account limits** — One project, one GitHub repository and one uploaded folder per user; accounts in `ADMIN_EMAILS` are exempt (the request limits below apply to everyone)
+- **Admin pages** — What is left of each AI provider's daily quota, and how the LLM judge graded real answers (needs the `ADMIN` role in the database)
 - **Project management** — Create, view, and manage generated projects; files stored as structured JSON in PostgreSQL
 - **Repository management** — Connect and index repositories from GitHub or a local folder upload, or open a generated project as a repository to keep editing it
-- **Edit review** — Every edit is shown as a per-file diff with Accept / Reject; rejecting restores the original file (or removes a file the run created)
-- **Downloads** — Download any project or repository as a zip
 - **Feedback** — Thumbs up/down on chat replies; every thumbs-down is graded by an LLM judge for the admin evals page
 - **Real-time updates** — WebSocket-based progress tracking for long-running tasks with per-session connection pooling
 - **Background processing** — Async task processing via `ThreadPoolExecutor` bridging the async FastAPI event loop with synchronous LangGraph agents
 - **Async Database** — SQLAlchemy 2.0 async ORM with `asyncpg` driver and proper session lifecycle management
-- **Per-user usage limits** — Each user may start 20 agent requests per hour and 40 per day (chat questions, edits and new projects), counted from their sessions in PostgreSQL so limits survive restarts; refused requests get a 429 with `Retry-After` and a plain "try again in N minutes" message. Requests over 8,000 characters are rejected (422). All configurable via env vars
+- **Per-user usage limits** — Each user may start 10 agent requests per hour and 20 per day (chat questions, edits and new projects), counted from their sessions in PostgreSQL so limits survive restarts and deleting a repository doesn't reset them; refused requests get a 429 with `Retry-After` and a plain "try again in N minutes" message. Requests over 8,000 characters are rejected (422). All configurable via env vars
 - **Guardrails** — Repository text placed in prompts is fenced and marked as untrusted data (prompt-injection defence for uploaded repos), and credentials the agents write into files (API keys, private keys) are replaced with placeholders and reported to the user
-- **Error handling** — Comprehensive error handling and logging with standardized JSON error responses for HTTP, validation, SQLAlchemy, and generic exceptions
+- **Storage and size limits** — Caps on repository size, clone size and time, uploads, indexing per day, saved chats and total stored code keep the app inside free tiers; request bodies over 1 MB are refused unread unless the route needs them
+- **Error handling** — Standardized JSON error responses; provider errors stay in the logs, and users get a plain message
+
+### Security
+- **Access checks** — Every project, repository, chat and run is checked against its owner; live updates go only to the user who started the run
+- **Sign-in** — Only provider-verified emails are accepted, the sign-in must finish in the browser that started it, and the server refuses to start in production without a real `SECRET_KEY`
+- **Untrusted repositories** — Clones don't follow symbolic links, so a repository can't expose the server's own files; the app's code is read-only in the container
+- **Browser headers** — Other sites can't embed the app, and API docs are off in production
 
 ## Tech Stack
 
@@ -213,10 +229,11 @@ flowchart LR
 |-------|-------|
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS |
 | Backend | FastAPI, Python 3.11, SQLAlchemy 2.0 (async) |
+| Code editor | Monaco |
 | Database | PostgreSQL + asyncpg (production: Neon, Postgres 18; local: Postgres 16 via Docker Compose) |
 | Vector Store | Qdrant (production: Qdrant Cloud; local: Qdrant v1.12.0 via Docker Compose) |
 | Orchestration | LangGraph 1.2, LangChain |
-| LLM (production) | Groq (`openai/gpt-oss-120b`) |
+| LLM (production) | Groq (`openai/gpt-oss-120b`), with Gemini (`gemini-3.5-flash-lite`) as the backup |
 | LLM (other providers) | Google Gemini 2.5 Flash (the code's default), NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`) |
 | Embeddings | Google Gemini Embedding (`models/gemini-embedding-001`) |
 | Observability | LangSmith, Langfuse (tracing & debugging), run metrics in PostgreSQL |
@@ -224,17 +241,15 @@ flowchart LR
 | Authentication | OAuth 2.0 (Google, GitHub), JWT (HS256 via PyJWT) |
 | Real-time | WebSockets |
 | Deployment | Heroku (container stack, Basic dyno), Vercel |
-| CI/CD | GitHub Actions (tests, type-check, build on every push; manual eval gate), Heroku Git (`git push heroku main`), Vercel (deploys from GitHub) |
-| State Management | Zustand |
-| Data Fetching | TanStack Query |
+| CI/CD | GitHub Actions (tests, type-check, build on every push; manual eval gate), Heroku Git (`git push heroku main`), Vercel (deploys from GitHub, waits for both CI jobs) |
 | Schema changes | `create_all` at startup for new tables, plus `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` for new columns (no Alembic) |
 
 ## Prerequisites
 
 - Docker and Docker Compose (for local PostgreSQL and Qdrant)
-- Python 3.11 and Node.js 18+
+- Python 3.11 and Node.js 20.9+
 - OAuth credentials (Google and/or GitHub)
-- LLM API keys (Google Gemini, Groq, or other supported providers)
+- A Google API key (embeddings always use Gemini) and, if you choose them, a Groq or NVIDIA key
 - (Optional) LangSmith API key for tracing and observability
 
 ## Installation
@@ -279,9 +294,9 @@ npm run dev
 
 ### Web Application
 1. **Authenticate**: Sign in with Google or GitHub OAuth.
-2. **Create Project**: Use the UI to generate new projects.
-3. **Connect Repository**: Add and index repositories for editing or Q&A.
-4. **Track Progress**: Follow real-time generation logs via WebSockets.
+2. **Build something**: Describe an app in the box on the dashboard and watch its files being written.
+3. **Or bring a repository**: Paste a public GitHub link or drop a folder on the page, and it is indexed.
+4. **Ask or edit**: Use Ask for questions and Edit for changes, then accept or reject each changed file.
 
 ### CLI Usage
 For running Adra-AI locally via the command-line interface without the web application, see the [CLI Usage Guide](cli_usage.md).
@@ -322,53 +337,57 @@ No code changes are required — LangChain and LangGraph automatically pick up t
 ## Advanced Repository Features
 
 ### Structure-Aware Code Chunking
-Replaced naive character-based text splitting with a custom syntax-aware chunker supporting 9 file extensions / 7 core programming languages (`.py`, `.js`, `.ts`, `.tsx`, `.jsx`, `.html`, `.css`, `.md`, `.json`):
+Files are split along their structure instead of at fixed character counts:
 - **Python**: AST-based parsing to extract imports, classes, functions, and modules.
 - **JavaScript/TypeScript/React**: Parses variables, arrow functions, methods, and classes using custom brace-matching algorithms and regular expressions.
 - **HTML**: Isolates structure by head, body, script, style, and section tags.
 - **CSS**: Chunks at the rule level (selectors and at-rules).
 - **Markdown**: Section-based chunking by headers.
 - **JSON**: Parser targeting top-level keys.
-- **Generic**: Recursive character splitting with overlap for other files.
+- **Other languages** (Go, Java, Rust, C/C++, C#, Ruby, PHP, ...): Split between classes and functions with LangChain's language-aware splitter; formats it doesn't know (YAML, SQL, shell, ...) are cut at blank lines.
+- **Not embedded**: Lock files and minified files are kept in the repository but not indexed.
 - **Whole-file Chunks**: Files ≤80 lines receive an additional whole-file chunk to guarantee full-content retrieval for small modules.
 
 ### Cost-Optimized Incremental Indexing
 - **SHA256 Incremental Indexing**: Files are hashed using SHA256 to detect local changes.
 - **90%+ Cost Reduction**: By comparing live file hashes against stored vector metadata, unchanged files are completely skipped. This avoids redundant embedding API calls, reducing embedding costs and repository indexing time by over 90% on routine updates.
-- **Garbage Collection of Deleted Code**: Background tasks calculate symmetric differences between directories and vector indexes, executing deletions for orphaned vectors to maintain database hygiene.
+- **Garbage Collection of Deleted Code**: Each indexing run compares the files on disk with those in the index and deletes the vectors of files that are gone.
 - **Idempotent Upserts**: UUID5-based deterministic point IDs prevent duplicate vectors on repeated indexing runs.
 
 ### Pydantic-Enforced Structured Agent Outputs
-Every agent uses `llm.with_structured_output(schema, method="json_schema")` to enforce type-safe responses:
+Every agent that plans or writes files uses `llm.with_structured_output(schema, method="json_schema")` to enforce type-safe responses:
 - `Plan` — Validates app name, description, tech stack, features, and file list
 - `TaskPlan` — Validates ordered implementation steps with file paths and task descriptions
 - `EditPlan` — Validates the Edit Planner's one-line summary and ordered list of file edits (repository editing)
 - `CoderOutput` — Validates complete file content returned by the Coder agent
 - `IntegrationResult` — Validates a list of `FileUpdate` objects for cross-file integration fixes
 
-This prevents hallucinated or malformed responses from reaching file I/O operations.
+This keeps malformed responses from reaching file I/O. The Explainer returns plain text.
 
 ## API Documentation
 
-Once the backend is running, the interactive Swagger UI API documentation is available at `http://localhost:8000/docs`.
+Once the backend is running locally, the interactive Swagger UI API documentation is available at `http://localhost:8000/docs` (it is off in production).
 
 Key endpoints include:
 - `POST /projects` - Create a new project
+- `POST /projects/{id}/repository` - Open a finished project as a repository
 - `POST /generate` - Start an agent run (project generation, repository edit, or question); returns at once, progress streams over the WebSocket
 - `POST /repositories` / `POST /upload-folder` - Connect a GitHub repository / upload a local folder
 - `POST /repositories/{id}/index` - Index a repository
 - `POST /repositories/{id}/edits/{session_id}/resolve` - Accept or reject an edit run's files
 - `GET /projects/{id}/download`, `GET /repositories/{id}/download` - Download as a zip
+- `GET /chats/recent`, `/repositories/{id}/chats` - Saved chats (list, read, save, rename, delete)
+- `GET /me/limits` - Requests left today and what the user may still add
 - `POST /feedback` - Thumbs up/down on a reply
-- `GET /admin/evals` - Online evaluation results (admins only)
-- `WS /ws/{session_id}` - WebSocket for real-time progress updates
+- `GET /admin/quota`, `GET /admin/evals` - AI quota left, and online evaluation results (admins only)
+- `WS /ws/{session_id}` - WebSocket for real-time progress updates (`/ws/chats` announces chat changes). The first message must carry the sign-in token
 
 ## 🚀 Deployment
 
 ### Live Production Architecture
 The live project is fully deployed across three managed services:
 
-* **Frontend**: Deployed on [Vercel](https://vercel.com) as a serverless Next.js app.
+* **Frontend**: Deployed on [Vercel](https://vercel.com) from `main`. Vercel's Deployment Checks hold a new version back until the `Backend tests` and `Frontend typecheck and build` GitHub jobs pass.
 * **Backend**: Deployed on [Heroku](https://heroku.com) using the **container stack** (Docker-based dyno).
   - `heroku.yml` at the repo root builds the root `Dockerfile` (Python 3.11 image with `agent/`, `backend/` and `evals/`).
   - Deployed via `git push heroku main` — Heroku builds the Docker image and releases it automatically.
@@ -390,7 +409,10 @@ The live project is fully deployed across three managed services:
 heroku create adra-ai-backend
 heroku stack:set container -a adra-ai-backend
 
-# Sync all config vars (including DATABASE_URL = your Neon connection string) from your local .env.prod
+# Set these two yourself: the sync script leaves them out, so it can't overwrite the live ones
+heroku config:set DATABASE_URL="<your Neon connection string>" SECRET_KEY="<a random 64-character hex string>" -a adra-ai-backend
+
+# Sync the other config vars from your local .env.prod
 bash scripts/sync-heroku-config.sh adra-ai-backend
 
 # Deploy
@@ -421,7 +443,7 @@ npm run dev
 ### Running Tests
 
 ```bash
-# Backend — from the repository root, on Python 3.11 like CI (about 3 minutes, ~510 tests)
+# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~760 tests)
 pip install -r requirements.txt -r requirements-test.txt
 pytest
 
@@ -455,43 +477,51 @@ Prompts are versioned (`PROMPT_VERSIONS` in `agent/prompts.py`). Every saved run
 Adra-AI/
 ├── agent/                 # Agent pipeline implementation
 │   ├── graph.py          # LangGraph orchestration (3 compiled graphs)
-│   ├── llm_client.py     # LLM client with throttling, retries & multi-provider support
+│   ├── llm_client.py     # LLM client: throttling, retries, several providers, Gemini backup
 │   ├── rate_limit.py     # Waits out provider rate limits (429 retry hints)
 │   ├── prompts.py        # Versioned prompt templates (Planner, Edit Planner, Architect, Coder, Integrator, Explainer)
 │   ├── guardrails.py     # Replaces credentials the agents write with placeholders
 │   ├── observability.py  # Run metrics, LangSmith/Langfuse tracing helpers
 │   ├── progress.py       # Per-run progress messages shown in the chat
 │   ├── state.py          # Pydantic state schemas for type-safe agent I/O
-│   ├── tools.py          # Sandboxed file I/O tools (read_file, write_file, run_cmd)
+│   ├── usage.py          # Counts AI calls for the admin quota page
+│   ├── tools.py          # File tools limited to the run's own folder
 │   └── repository/       # Repository-aware RAG pipeline
-│       ├── code_aware_chunker.py  # AST/regex syntax-aware chunker (9 extensions)
+│       ├── code_aware_chunker.py  # Splits files along their structure
 │       ├── embeddings.py          # Google Gemini embedding wrapper with retry handling
 │       ├── file_hash.py           # SHA256 file hashing for incremental indexing
 │       ├── models.py              # CodeChunk and IndexingStats Pydantic models
+│       ├── named_files.py         # Finds the files a question names
 │       ├── retriever.py           # Qdrant semantic search retriever
-│       ├── scanner.py             # Repository file scanner (7 languages)
+│       ├── scanner.py             # Finds the files to index and their language
 │       ├── service.py             # Orchestration: index, search, clone GitHub repos
-│       └── vector_store.py       # Qdrant client: upsert, delete, scroll, payload index
+│       └── vector_store.py        # Qdrant client: upsert, delete, scroll, payload index
 ├── backend/              # FastAPI backend
 │   ├── main.py           # REST API endpoints + lifespan management
 │   ├── auth.py           # OAuth 2.0 handlers + JWT (HS256) authentication
-│   ├── db_models.py      # SQLAlchemy ORM models (User, Project, Repository, Session, AgentRun, RunStep, Feedback, EvalResult)
+│   ├── db_models.py      # SQLAlchemy ORM models (users, projects, repositories, chats, runs, feedback, usage)
 │   ├── agent_integration.py  # Bridge layer: agents ↔ database
 │   ├── websocket_manager.py  # WebSocket connection manager + ProgressReporter
 │   ├── background_tasks.py   # Async task executor (ThreadPoolExecutor bridge)
 │   ├── run_store.py          # Persists each finished agent run (tokens, cost, per-agent steps)
 │   ├── feedback_store.py     # Saves a user's thumbs up/down on a run (POST /feedback)
 │   ├── online_eval.py        # LLM judge grades 1 in 10 runs + every thumbs-down (admin: /admin/evals)
-│   ├── guardrails.py         # Per-user request limits and request size cap
+│   ├── guardrails.py         # Per-user request limits and prompt size cap
+│   ├── body_limit.py         # Refuses oversized request bodies before reading them
+│   ├── storage.py            # Limits on saved chats and stored code
+│   ├── chat_store.py         # Saved chats: merging, sync, chat memory
+│   ├── other_files.py        # Keeps images and other files that aren't indexed
+│   ├── usage_store.py        # AI usage per hour (admin: /admin)
 │   ├── edit_review.py        # Accept/reject an edit run's files
 │   ├── repo_zip.py           # Zip downloads
 │   ├── error_handlers.py     # Centralized error handling middleware
 │   └── rate_limit.py         # slowapi per-IP limiter (currently disabled: behind Heroku's router every request shares an IP)
 ├── frontend/             # Next.js frontend
-│   ├── app/
-│   ├── components/
-│   ├── api-client.ts
-│   └── websocket-hook.ts
+│   ├── app/              # Pages: home, sign-in, dashboard, project, repository, admin
+│   ├── components/       # Sidebar, start box, chat, file panel, diff review
+│   ├── lib/              # Chat storage, themes, downloads, error messages
+│   ├── api-client.ts     # REST client
+│   └── websocket-hook.ts # Live progress
 ├── tests/                # pytest suite (unit + Postgres integration)
 ├── evals/                # golden dataset + harness that scores the real agents
 ├── .github/workflows/    # CI: backend tests, frontend type-check + build
@@ -529,7 +559,7 @@ CREATE SCHEMA public;
 ```
 
 ### Vector Store Issues
-Each web-app repository has its own collection, `repo_<repository id with - replaced by _>`; the CLI uses `repo_chunks`.
+Each web-app repository has its own collection, `repo_<repository id with - replaced by _>`; the CLI names it after the repository's folder (or `--collection`).
 ```bash
 # List collections, then delete one (re-indexing the repository recreates it)
 curl http://localhost:6333/collections

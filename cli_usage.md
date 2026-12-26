@@ -4,11 +4,12 @@ This guide covers how to set up and use the Adra-AI Command Line Interface (CLI)
 
 ## Prerequisites
 
-- Python **3.12+**
+- Python **3.11+**
 - An API key for your chosen LLM provider:
   - **Google Gemini** (default): [Google AI Studio](https://aistudio.google.com/apikey)
   - **Groq** (optional): [Groq Console](https://console.groq.com/)
-  - **NVIDIA NIM** (optional): [NVIDIA API Catalog](https://build.nvidia.com/) - Uses `meta/llama-3.1-70b-instruct` for structured output support
+  - **NVIDIA NIM** (optional): [NVIDIA API Catalog](https://build.nvidia.com/)
+- For repository mode (`--repo`, `--github`): a Google API key, because embeddings always use Gemini, and Qdrant running locally (`docker compose up -d qdrant`)
 - Git (for cloning GitHub repositories)
 
 ## Installation
@@ -27,7 +28,7 @@ uv venv
 # On Linux/Mac:
 source .venv/bin/activate
 
-uv sync
+uv pip install -r requirements.txt
 ```
 
 ### Using standard pip
@@ -57,6 +58,9 @@ LLM_PROVIDER="gemini"
 GOOGLE_API_KEY="your-google-api-key"
 GROQ_API_KEY="your-groq-api-key"
 NVIDIA_API_KEY="your-nvidia-api-key"
+
+# Search index for repository mode
+QDRANT_URL="http://localhost:6333"
 
 # LLM throttling settings
 LLM_MIN_INTERVAL_SEC=2.1
@@ -88,6 +92,8 @@ python main.py -r 150
 
 ### 2. Repository-Aware Editing Mode
 
+Edits are written straight to your files: the CLI has no accept or reject step, so commit your work first.
+
 Edit an existing local repository:
 ```bash
 python main.py --repo /path/to/your/repository
@@ -113,7 +119,7 @@ Example prompts for editing:
 
 Ask questions about a repository without making changes:
 ```bash
-python main.py --repo /path/to/repository --question
+python main.py --repo /path/to/repository --ask
 ```
 
 Example questions:
