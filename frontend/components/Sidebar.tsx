@@ -208,6 +208,7 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
     <div>
       <button
         onClick={toggle}
+        title={repo.name}
         className={`sidebar-item w-full ${isActiveRepo ? 'active' : ''}`}
       >
         <RepoIcon />
@@ -387,11 +388,12 @@ export function Sidebar({
             </button>
 
             {projectsOpen && (
-              <div className="mt-1 space-y-0.5">
+              <div className="mt-1 pl-5 space-y-0.5">
                 {projects.map((project) => (
                   <Link
                     key={project.id}
                     href={`/projects/${project.id}`}
+                    title={project.name}
                     className={`sidebar-item ${pathname === `/projects/${project.id}` ? 'active' : ''}`}
                   >
                     <FolderIcon />
@@ -424,7 +426,7 @@ export function Sidebar({
           </button>
 
           {reposOpen && (
-            <div className="mt-1 space-y-0.5">
+            <div className="mt-1 pl-5 space-y-0.5">
               {(() => {
                 const mostRecentRepo = [...repositories].sort((a, b) => {
                   const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
