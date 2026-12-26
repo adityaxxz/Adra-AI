@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
-import { accountAPI, projectsAPI, generationAPI, repositoriesAPI } from '../../../api-client';
+import { projectsAPI, generationAPI, repositoriesAPI } from '../../../api-client';
 import { downloadProject } from '../../../lib/downloads';
 import { leaveFirstMessage } from '../../../lib/firstMessage';
 import { toast } from '../../../lib/toast';
 import { userErrorMessage } from '../../../lib/apiError';
-import { DeleteDialog } from '../../../components/DeleteDialog';
+import { DeleteProjectDialog } from '../../../components/DeleteProjectDialog';
 import { useWebSocket } from '../../../websocket-hook';
 import { BuildLog, BuiltFiles, NOTHING_YET, duration, nextSteps, type BuildSteps } from '../../../components/BuildLog';
 import { ChatInput, type Mode } from '../../../components/ChatInput';
@@ -53,7 +53,7 @@ export default function ProjectPage() {
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [userName, setUserName] = useState<string>();
-  const [deleting, setDeleting] = useState<{ lastProject: boolean } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [sidebarProjects, setSidebarProjects] = useState<any[]>([]);
   const [sidebarRepos, setSidebarRepos] = useState<any[]>([]);
 
@@ -172,12 +172,6 @@ export default function ProjectPage() {
     }
   };
 
-  const askToDelete = async () => {
-    // Someone who can't create another project should know that before deleting this one
-    const limits = await accountAPI.getLimits().catch(() => null);
-    setDeleting({ lastProject: limits?.can_create_project === false });
-  };
-
   // Asking about or changing the code happens in the repository chat: copy the project into a repository (once), and leave
   // the message there. That page indexes the code first, then sends it.
   const continueInChat = async () => {
@@ -199,18 +193,6 @@ export default function ProjectPage() {
     setDownloading(true);
     await downloadProject(project);
     setDownloading(false);
-  };
-
-  const confirmDeleteAction = async () => {
-    if (!project) return;
-    try {
-      await projectsAPI.deleteProject(project.id);
-      router.push('/dashboard');
-    } catch (error: any) {
-      console.error('Failed to delete project:', error);
-      toast(userErrorMessage(error, 'Failed to delete project. Please try again.'));
-      setDeleting(null);
-    }
   };
 
   if (loading) {
@@ -246,11 +228,19 @@ export default function ProjectPage() {
 
   return (
     <div className="flex app-screen overflow-hidden" style={{ background: 'var(--bg-base)' }}>
-      <Sidebar projects={sidebarProjects} repositories={sidebarRepos} />
+      <Sidebar
+        projects={sidebarProjects} repositories={sidebarRepos}
+        onListChange={({ id, name }) => { if (id === project.id && name) setProject({ ...project, name }); }}
+      />
 
       <main className="beside-sidebar flex-1 min-w-0 flex flex-col overflow-hidden">
         <header className="shrink-0 flex items-center gap-2 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-line">
           <MenuButton />
+          <Link href="/dashboard" className="btn-ghost p-2 rounded-lg wide-only" style={{ color: 'var(--text-muted)' }} title="Back to dashboard" aria-label="Back to dashboard">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+            </svg>
+          </Link>
           <div className="flex-1 min-w-0 mr-2">
             <h1 className="text-base font-semibold text-fg truncate" title={project.name}>{project.name}</h1>
             <p className="text-xs text-fg-secondary truncate">Project created {new Date(project.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
@@ -271,7 +261,7 @@ export default function ProjectPage() {
               </button>
             </>
           )}
-          <button onClick={askToDelete} className="btn-danger !rounded-lg p-2" title="Delete project" aria-label="Delete project">
+          <button onClick={() => setDeleting(true)} className="btn-danger !rounded-lg p-2" title="Delete project" aria-label="Delete project">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                 d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -350,9 +340,7 @@ export default function ProjectPage() {
       </main>
 
       {deleting && (
-        <DeleteDialog title={`Delete ${project.name}`} onDelete={confirmDeleteAction} onClose={() => setDeleting(null)}>
-          This deletes the project and all its generated files.{deleting.lastProject && ' You will not be able to create another one.'}
-        </DeleteDialog>
+        <DeleteProjectDialog project={project} onDeleted={() => router.push('/dashboard')} onClose={() => setDeleting(false)} />
       )}
     </div>
   );

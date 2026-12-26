@@ -415,6 +415,20 @@ h1, h2, h3 {
     border-color: var(--border-hover);
   }
 
+  /* The way back to the start, so it stands apart from the lists below it */
+  @media (min-width: 900px) {
+    .sidebar-dashboard {
+      @apply py-2.5 mb-4 rounded-xl font-semibold;
+      color: var(--text-primary);
+      background: var(--bg-surface);
+      border-color: var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+    .sidebar-dashboard svg { color: var(--accent); }
+    .sidebar-dashboard:hover { background: var(--bg-surface); border-color: var(--accent); }
+    .sidebar-dashboard.active { color: var(--text-accent); background: var(--accent-light); border-color: var(--accent); }
+  }
+
   .sidebar-chat-item {
     @apply flex items-center gap-2 px-3 py-1.5 rounded-md text-[13.5px] leading-5 transition-all duration-150 cursor-pointer w-full;
     color: var(--text-secondary);
@@ -427,6 +441,29 @@ h1, h2, h3 {
   .sidebar-chat-item.active {
     color: var(--text-accent);
     background: var(--accent-light);
+  }
+
+  /* A row with a three-dots menu at its end (components/RowMenu.tsx) */
+  .sidebar-row { @apply relative; }
+  .sidebar-row:hover > a { padding-right: 2.25rem; }
+  .sidebar-row:has(.row-menu-button[aria-expanded='true']) > a { padding-right: 2.25rem; }
+  .row-menu-button {
+    @apply absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-md opacity-0 transition-colors;
+    color: var(--text-secondary);
+  }
+  .sidebar-row:hover .row-menu-button, .row-menu-button:focus-visible, .row-menu-button[aria-expanded='true'] { opacity: 1; }
+  /* A repository's arrow stays at the end, so its dots go before it */
+  .row-menu-space { @apply flex items-center justify-center shrink-0 w-2.5; }
+  .sidebar-row:hover .row-menu-space { width: 1.25rem; }
+  .sidebar-row:has(.row-menu-button[aria-expanded='true']) .row-menu-space { width: 1.25rem; }
+  .sidebar-row:hover .row-menu-space > *, .sidebar-row:has(.row-menu-button[aria-expanded='true']) .row-menu-space > * { visibility: hidden; }
+  button + .row-menu-button { right: 2.1rem; }
+  .row-menu-button:hover, .row-menu-button[aria-expanded='true'] { color: var(--text-primary); background: var(--bg-active); }
+  .row-menu {
+    @apply fixed z-50 w-44 rounded-xl p-1;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
   }
 
   .sidebar-section-title {
@@ -591,8 +628,10 @@ h1, h2, h3 {
   }
   /* No mouse: nothing can appear on hover, and no folder can be dragged in */
   @media (hover: none) {
-    .chat-actions { opacity: 1; }
-    .sidebar-chat-item.has-actions { padding-right: 3.5rem; }
+    .row-menu-button { opacity: 1; }
+    .sidebar-row > a { padding-right: 2.25rem; }
+    .row-menu-space { width: 1.25rem; }
+    .row-menu-space > * { visibility: hidden; }
     .only-with-mouse { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { .sidebar { transition: none !important; } }

@@ -92,6 +92,10 @@ export const projectsAPI = {
     return response.data;
   },
 
+  renameProject: async (projectId: string, name: string) => {
+    await api.patch(`/projects/${projectId}`, { name });
+  },
+
   deleteProject: async (projectId: string) => {
     const response = await api.delete(`/projects/${projectId}`);
     return response.data;
@@ -159,6 +163,10 @@ export const repositoriesAPI = {
       responseType: 'blob'
     });
     return response.data;
+  },
+
+  renameRepository: async (repositoryId: string, name: string) => {
+    await api.patch(`/repositories/${repositoryId}`, { name });
   },
 
   deleteRepository: async (repositoryId: string) => {

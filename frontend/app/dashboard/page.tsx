@@ -54,7 +54,7 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen flex" style={{ background: 'var(--bg-base)' }}>
-      <Sidebar projects={projects} repositories={repositories} />
+      <Sidebar projects={projects} repositories={repositories} onListChange={loadData} />
 
       <main className="beside-sidebar flex-1 min-w-0 flex flex-col">
         <MenuButton className="mt-3 ml-3" />

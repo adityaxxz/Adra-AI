@@ -323,6 +323,11 @@ class ChatSaveRequest(BaseModel):
     origin: Optional[str] = None                          # the browser tab saving it, so it can skip its own update
 
 
+class RenameRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+
+
 class ChatRenameRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
@@ -713,6 +718,23 @@ async def open_project_as_repository(
     project.repository_id = repo_id
     await db.commit()
     return {"repository_id": repo_id, "created": True}
+
+
+@app.patch("/projects/{project_id}")
+async def rename_project(
+    project_id: str,
+    request: RenameRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Rename a project. A repository made from it keeps its own name."""
+    renamed = await db.execute(
+        update(Project).where(Project.id == project_id, Project.user_id == current_user["sub"]).values(name=request.name)
+    )
+    await db.commit()
+    if not renamed.rowcount:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    return {"name": request.name}
 
 
 @app.delete("/projects/{project_id}")
@@ -1203,6 +1225,23 @@ async def index_repository_endpoint(
         "repository_id": repository_id,
         "status": "processing"
     }
+
+
+@app.patch("/repositories/{repository_id}")
+async def rename_repository(
+    repository_id: str,
+    request: RenameRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Rename a repository here. Its folder and index are named by id, so nothing else changes."""
+    renamed = await db.execute(
+        update(Repository).where(Repository.id == repository_id, Repository.user_id == current_user["sub"]).values(name=request.name)
+    )
+    await db.commit()
+    if not renamed.rowcount:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    return {"name": request.name}
 
 
 @app.delete("/repositories/{repository_id}")

@@ -1,9 +1,16 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
+import { projectsAPI, repositoriesAPI } from '../api-client';
+import { DeleteDialog } from './DeleteDialog';
+import { DeleteProjectDialog } from './DeleteProjectDialog';
+import { DeleteRepositoryDialog } from './DeleteRepositoryDialog';
 import { ProfileMenu } from './ProfileMenu';
+import { RowMenu } from './RowMenu';
+import { downloadProject, downloadRepository } from '../lib/downloads';
 import { setSidebarOpen, useSidebarOpen } from '../lib/sidebarDrawer';
 import { toast } from '../lib/toast';
 import { useEscape } from '../lib/useEscape';
@@ -30,6 +37,8 @@ interface SidebarProps {
   activeRepoId?: string;
   activeSessionId?: string;
   onSelectSession?: (sessionId: string) => void;
+  /** A project or repository was renamed here, or deleted (name: null). */
+  onListChange?: (change: { id: string; name: string | null }) => void;
   className?: string;
 }
 
@@ -77,7 +86,7 @@ function RepoIcon({ className = 'w-4 h-4' }) {
   return (
     <svg className={`${className} shrink-0`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-        d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+        d="M4 19.5v-15A2.5 2.5 0 016.5 2H20v20H6.5a2.5 2.5 0 010-5H20" />
     </svg>
   );
 }
@@ -86,7 +95,7 @@ function ChatIcon({ className = 'w-3.5 h-3.5' }) {
   return (
     <svg className={`${className} shrink-0`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-        d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+        d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2v10zM8 8h8M8 12h5" />
     </svg>
   );
 }
@@ -101,7 +110,7 @@ function PlusIcon() {
 
 function TrashIcon() {
   return (
-    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
         d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
     </svg>
@@ -110,10 +119,40 @@ function TrashIcon() {
 
 function PencilIcon() {
   return (
-    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
         d="M15.232 5.232l3.536 3.536M9 13l6.586-6.586a2 2 0 112.828 2.828L11.828 15.828 8 16.5l1-3.5zM19 20H5" />
     </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v11m0 0l-4-4m4 4l4-4" />
+    </svg>
+  );
+}
+
+/** Takes a row's place while its name is edited. Enter or clicking away saves, Esc keeps the old name. */
+function RenameInput({ name, label, indent, onDone }: {
+  name: string; label: string; indent?: boolean; onDone: (name: string | null) => void;   // null: unchanged
+}) {
+  return (
+    <input
+      autoFocus defaultValue={name} maxLength={200} aria-label={label}
+      className="input-field !text-[13px] !py-1.5 !px-2.5 !rounded-md"
+      style={indent ? { marginLeft: '2.5rem', width: 'calc(100% - 3rem)' } : undefined}
+      onFocus={e => e.target.select()}
+      onBlur={e => {
+        const value = e.target.value.trim();
+        onDone(value && value !== name ? value : null);
+      }}
+      onKeyDown={e => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key === 'Escape') { e.currentTarget.value = name; e.currentTarget.blur(); }
+      }}
+    />
   );
 }
 
@@ -148,14 +187,17 @@ interface RepoChatSectionProps {
   onNewChat?: () => void;
   repoPath: string;
   isMostRecent?: boolean;
+  onRename: () => void;
+  onDelete: () => void;
 }
 
-function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession, onNewChat, repoPath, isMostRecent }: RepoChatSectionProps) {
+function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession, onNewChat, repoPath, isMostRecent, onRename, onDelete }: RepoChatSectionProps) {
   const [open, setOpen] = useState(isActiveRepo);
   const [sessions, setSessions] = useState<ChatSummary[]>([]);
   const [search, setSearch] = useState('');
   const [showAll, setShowAll] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<ChatSummary | null>(null);
   const matching = sessions.filter(s => s.title.toLowerCase().includes(search.trim().toLowerCase()));
   const shown = search || showAll ? matching : matching.slice(0, SHORT_LIST);
   const router = useRouter();
@@ -185,10 +227,9 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
     return () => { current = false; unsubscribe(); };
   }, [open, repo.id]);
 
-  const finishRename = async (session: ChatSummary, value: string) => {
+  const finishRename = async (session: ChatSummary, title: string | null) => {
     setRenaming(null);
-    const title = value.trim();
-    if (!title || title === session.title) return;
+    if (!title) return;
     setSessions(prev => prev.map(s => (s.id === session.id ? { ...s, title } : s)));
     try {
       await renameChat(repo.id, session.id, title);
@@ -198,26 +239,35 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
     }
   };
 
-  const handleDeleteSession = (e: React.MouseEvent, sessionId: string) => {
-    e.stopPropagation();
-    e.preventDefault();
+  const handleDeleteSession = (sessionId: string) => {
+    setDeleting(null);
     deleteChat(repo.id, sessionId).catch(() => toast('Could not delete the chat. Please try again.'));
   };
 
   return (
     <div>
-      <button
-        onClick={toggle}
-        title={repo.name}
-        className={`sidebar-item w-full ${isActiveRepo ? 'active' : ''}`}
-      >
-        <RepoIcon />
-        <span className="flex-1 truncate text-left">{repo.name}</span>
-        {repo.is_indexed && isMostRecent && (
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 mr-1" title="Indexed" />
-        )}
-        <ChevronIcon open={open} />
-      </button>
+      <div className="sidebar-row">
+        <button
+          onClick={toggle}
+          title={repo.name}
+          className={`sidebar-item w-full ${isActiveRepo ? 'active' : ''}`}
+        >
+          <RepoIcon />
+          <span className="flex-1 truncate text-left">{repo.name}</span>
+          <span className="row-menu-space">
+            {repo.is_indexed && isMostRecent && <span className="block w-1.5 h-1.5 rounded-full bg-emerald-400" title="Indexed" />}
+          </span>
+          <ChevronIcon open={open} />
+        </button>
+        <RowMenu
+          label={`Options for ${repo.name}`}
+          items={[
+            { label: 'Rename', icon: <PencilIcon />, onSelect: onRename },
+            { label: 'Download', icon: <DownloadIcon />, onSelect: () => { downloadRepository(repo); } },
+            { label: 'Delete', icon: <TrashIcon />, onSelect: onDelete, danger: true },
+          ]}
+        />
+      </div>
 
       {open && (
         <div className="mt-0.5 mb-1">
@@ -249,38 +299,27 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
               const isActive = isActiveRepo && activeSessionId === session.id;
               if (renaming === session.id) {
                 return (
-                  <input
-                    key={session.id} autoFocus defaultValue={session.title} maxLength={200} aria-label="Chat name"
-                    className="input-field !text-[13px] !py-1.5 !px-2.5 !rounded-md"
-                    style={{ marginLeft: '2.5rem', width: 'calc(100% - 3rem)' }}
-                    onFocus={e => e.target.select()}
-                    onBlur={e => finishRename(session, e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') e.currentTarget.blur();
-                      if (e.key === 'Escape') { e.currentTarget.value = session.title; e.currentTarget.blur(); }
-                    }}
-                  />
+                  <RenameInput key={session.id} name={session.title} label="Chat name" indent onDone={title => finishRename(session, title)} />
                 );
               }
               return (
-                <div key={session.id} className="group relative">
+                <div key={session.id} className="sidebar-row">
                   <Link
                     href={`/repositories/${repo.id}?session=${session.id}`}
                     onClick={() => onSelectSession?.(session.id)}
                     title={session.title}
-                    className={`sidebar-chat-item has-actions group-hover:pr-14 group-focus-within:pr-14 ${isActive ? 'active' : ''}`}
+                    className={`sidebar-chat-item ${isActive ? 'active' : ''}`}
                   >
                     <ChatIcon />
                     <span className="flex-1 truncate">{session.title}</span>
                   </Link>
-                  <div className="chat-actions absolute right-2 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity text-fg-muted">
-                    <button onClick={() => setRenaming(session.id)} className="p-0.5 rounded hover:text-fg" title="Rename chat" aria-label="Rename chat">
-                      <PencilIcon />
-                    </button>
-                    <button onClick={(e) => handleDeleteSession(e, session.id)} className="p-0.5 rounded hover:text-danger" title="Delete chat" aria-label="Delete chat">
-                      <TrashIcon />
-                    </button>
-                  </div>
+                  <RowMenu
+                    label={`Options for ${session.title}`}
+                    items={[
+                      { label: 'Rename', icon: <PencilIcon />, onSelect: () => setRenaming(session.id) },
+                      { label: 'Delete', icon: <TrashIcon />, onSelect: () => setDeleting(session), danger: true },
+                    ]}
+                  />
                 </div>
               );
             })
@@ -292,6 +331,11 @@ function RepoChatSection({ repo, isActiveRepo, activeSessionId, onSelectSession,
           )}
         </div>
       )}
+
+      {deleting && createPortal(
+        <DeleteDialog title="Delete chat" onDelete={() => handleDeleteSession(deleting.id)} onClose={() => setDeleting(null)}>
+          This deletes the chat “{deleting.title}”. Changes it made to the files stay.
+        </DeleteDialog>, document.body)}
     </div>
   );
 }
@@ -303,6 +347,7 @@ export function Sidebar({
   activeRepoId,
   activeSessionId,
   onSelectSession,
+  onListChange,
   className = '',
 }: SidebarProps) {
   const router = useRouter();
@@ -330,6 +375,37 @@ export function Sidebar({
     const next = !reposOpen;
     setReposOpen(next);
     saveSidebarState(s => ({ ...s, repos: next }));
+  };
+
+  // Projects and repositories renamed (id: new name) or deleted (id: null) here, over the lists the page loaded
+  const [changed, setChanged] = useState<Record<string, string | null>>({});
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
+  const [deletingRepo, setDeletingRepo] = useState<Repository | null>(null);
+  const current = <T extends { id: string; name: string }>(list: T[]): T[] =>
+    list.filter(item => changed[item.id] !== null).map(item => ({ ...item, name: changed[item.id] ?? item.name }));
+  const shownProjects = current(projects);
+  const shownRepos = current(repositories);
+
+  const rename = async (item: { id: string; name: string }, name: string | null, kind: 'project' | 'repository') => {
+    setRenaming(null);
+    if (!name) return;
+    setChanged(c => ({ ...c, [item.id]: name }));
+    try {
+      await (kind === 'project' ? projectsAPI.renameProject(item.id, name) : repositoriesAPI.renameRepository(item.id, name));
+      onListChange?.({ id: item.id, name });
+    } catch {
+      setChanged(c => ({ ...c, [item.id]: item.name }));
+      toast(`Could not rename the ${kind}. Please try again.`);
+    }
+  };
+
+  const deleted = (id: string, page: string) => {
+    setDeletingProject(null);
+    setDeletingRepo(null);
+    setChanged(c => ({ ...c, [id]: null }));
+    if (pathname === page) router.push('/dashboard');
+    else onListChange?.({ id, name: null });
   };
 
   const handleLogout = () => {
@@ -369,14 +445,14 @@ export function Sidebar({
         {/* Dashboard link */}
         <Link
           href="/dashboard"
-          className={`sidebar-item ${isDashboard ? 'active' : ''}`}
+          className={`sidebar-item sidebar-dashboard ${isDashboard ? 'active' : ''}`}
         >
           <DashboardIcon />
           <span>Dashboard</span>
         </Link>
 
         {/* Projects Section */}
-        {projects.length > 0 && (
+        {shownProjects.length > 0 && (
           <div className="mt-2">
             <button
               onClick={toggleProjects}
@@ -384,29 +460,40 @@ export function Sidebar({
             >
               <ChevronIcon open={projectsOpen} />
               Projects
-              <span className="ml-auto badge badge-zinc">{projects.length}</span>
+              <span className="ml-auto badge badge-zinc">{shownProjects.length}</span>
             </button>
 
             {projectsOpen && (
               <div className="mt-1 pl-5 space-y-0.5">
-                {projects.map((project) => (
-                  <Link
-                    key={project.id}
-                    href={`/projects/${project.id}`}
-                    title={project.name}
-                    className={`sidebar-item ${pathname === `/projects/${project.id}` ? 'active' : ''}`}
-                  >
-                    <FolderIcon />
-                    <span className="flex-1 truncate">{project.name}</span>
-                    {project.status !== 'completed' && (
-                      <span className={`badge text-[10px] ${
-                        project.status === 'in_progress' ? 'badge-blue' :
-                        project.status === 'failed' ? 'badge-red' : 'badge-zinc'
-                      }`}>
-                        {project.status === 'in_progress' ? 'running' : project.status}
-                      </span>
-                    )}
-                  </Link>
+                {shownProjects.map((project) => renaming === project.id ? (
+                  <RenameInput key={project.id} name={project.name} label="Project name" onDone={name => rename(project, name, 'project')} />
+                ) : (
+                  <div key={project.id} className="sidebar-row">
+                    <Link
+                      href={`/projects/${project.id}`}
+                      title={project.name}
+                      className={`sidebar-item ${pathname === `/projects/${project.id}` ? 'active' : ''}`}
+                    >
+                      <FolderIcon />
+                      <span className="flex-1 truncate">{project.name}</span>
+                      {project.status !== 'completed' && (
+                        <span className={`badge text-[10px] ${
+                          project.status === 'in_progress' ? 'badge-blue' :
+                          project.status === 'failed' ? 'badge-red' : 'badge-zinc'
+                        }`}>
+                          {project.status === 'in_progress' ? 'running' : project.status}
+                        </span>
+                      )}
+                    </Link>
+                    <RowMenu
+                      label={`Options for ${project.name}`}
+                      items={[
+                        { label: 'Rename', icon: <PencilIcon />, onSelect: () => setRenaming(project.id) },
+                        ...(project.status === 'completed' ? [{ label: 'Download', icon: <DownloadIcon />, onSelect: () => { downloadProject(project); } }] : []),
+                        { label: 'Delete', icon: <TrashIcon />, onSelect: () => setDeletingProject(project), danger: true },
+                      ]}
+                    />
+                  </div>
                 ))}
 
               </div>
@@ -422,18 +509,20 @@ export function Sidebar({
           >
             <ChevronIcon open={reposOpen} />
             Repositories
-            <span className="ml-auto badge badge-zinc">{repositories.length}</span>
+            <span className="ml-auto badge badge-zinc">{shownRepos.length}</span>
           </button>
 
           {reposOpen && (
             <div className="mt-1 pl-5 space-y-0.5">
               {(() => {
-                const mostRecentRepo = [...repositories].sort((a, b) => {
+                const mostRecentRepo = [...shownRepos].sort((a, b) => {
                   const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
                   const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
                   return timeB - timeA;
                 })[0];
-                return repositories.map((repo) => (
+                return shownRepos.map((repo) => renaming === repo.id ? (
+                  <RenameInput key={repo.id} name={repo.name} label="Repository name" onDone={name => rename(repo, name, 'repository')} />
+                ) : (
                   <RepoChatSection
                     key={repo.id}
                     repo={repo}
@@ -443,11 +532,13 @@ export function Sidebar({
                     onNewChat={onNewChat}
                     repoPath={`/repositories/${repo.id}`}
                     isMostRecent={mostRecentRepo && mostRecentRepo.id === repo.id}
+                    onRename={() => setRenaming(repo.id)}
+                    onDelete={() => setDeletingRepo(repo)}
                   />
                 ));
               })()}
 
-              {repositories.length === 0 && (
+              {shownRepos.length === 0 && (
                 <p className="px-3 py-2 text-xs" style={{ color: 'var(--text-muted)' }}>
                   No repositories yet
                 </p>
@@ -463,6 +554,14 @@ export function Sidebar({
         <ProfileMenu user={user} onLogout={handleLogout} />
       </div>
     </aside>
+    {deletingProject && createPortal(
+      <DeleteProjectDialog
+        project={deletingProject} onDeleted={() => deleted(deletingProject.id, `/projects/${deletingProject.id}`)} onClose={() => setDeletingProject(null)}
+      />, document.body)}
+    {deletingRepo && createPortal(
+      <DeleteRepositoryDialog
+        repository={deletingRepo} onDeleted={() => deleted(deletingRepo.id, `/repositories/${deletingRepo.id}`)} onClose={() => setDeletingRepo(null)}
+      />, document.body)}
     </>
   );
 }

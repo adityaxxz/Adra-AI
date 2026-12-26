@@ -8,7 +8,7 @@ import { downloadRepository } from '../../../lib/downloads';
 import { toast } from '../../../lib/toast';
 import { clearFirstMessage, firstMessageFor } from '../../../lib/firstMessage';
 import { userErrorMessage } from '../../../lib/apiError';
-import { DeleteDialog } from '../../../components/DeleteDialog';
+import { DeleteRepositoryDialog } from '../../../components/DeleteRepositoryDialog';
 import { useWebSocket } from '../../../websocket-hook';
 import { fileFinder } from '../../../lib/markdown';
 import { ChatInput, type Mode } from '../../../components/ChatInput';
@@ -632,18 +632,6 @@ function RepositoryPageInner() {
     setDownloading(false);
   };
 
-  const confirmDeleteAction = async () => {
-    if (!repository) return;
-    try {
-      await repositoriesAPI.deleteRepository(repositoryId);
-      router.push('/dashboard');
-    } catch (error) {
-      console.error(error);
-      toast('Failed to delete repository.');
-      setDeleteConfirmOpen(false);
-    }
-  };
-
   const handleSubmit = async () => {
     if (!input.trim() || !repository || isProcessing) return;
     const userText = input.trim();
@@ -735,6 +723,7 @@ function RepositoryPageInner() {
         activeSessionId={activeSessionId || undefined}
         onNewChat={handleNewChat}
         onSelectSession={handleSelectSession}
+        onListChange={({ id, name }) => { if (id === repositoryId && name) setRepository(current => current && { ...current, name }); }}
       />
 
       {/* Main content area — offset by sidebar */}
@@ -762,7 +751,7 @@ function RepositoryPageInner() {
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                d="M4 19.5v-15A2.5 2.5 0 016.5 2H20v20H6.5a2.5 2.5 0 010-5H20" />
             </svg>
           </div>
 
@@ -944,9 +933,7 @@ function RepositoryPageInner() {
       </div>
 
       {deleteConfirmOpen && (
-        <DeleteDialog title="Delete repository" onDelete={confirmDeleteAction} onClose={() => setDeleteConfirmOpen(false)}>
-          This deletes the repository here, with its index, files and chats. Nothing changes on GitHub.
-        </DeleteDialog>
+        <DeleteRepositoryDialog repository={repository} onDeleted={() => router.push('/dashboard')} onClose={() => setDeleteConfirmOpen(false)} />
       )}
       </div>
   );
