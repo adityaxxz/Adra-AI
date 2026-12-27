@@ -2,15 +2,17 @@ import ast
 import json
 import re
 import logging
+from pathlib import PurePosixPath
 from typing import Optional
 from langsmith import traceable
-from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, explainer_prompt
+from agent import checks
+from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, repair_prompt, explainer_prompt
 from agent.repository.named_files import SHORT_QUESTION_WORDS, named_files_context
 from agent.repository.service import search_repository
-from agent.state import Plan, TaskPlan, Architect, EditPlan, CoderState, CoderOutput, IntegrationResult
+from agent.state import Plan, TaskPlan, Architect, EditPlan, CoderState, CoderOutput, FileUpdate, IntegrationResult
 from langgraph.constants import START, END
 from langgraph.graph import StateGraph
-from agent.tools import read_file, write_file, init_project_root, read_sibling_files_context, read_selected_project_files, list_project_paths, closest_existing_path
+from agent.tools import read_file, write_file, captured_originals, read_files_to_check, init_project_root, read_sibling_files_context, read_selected_project_files, list_project_paths, closest_existing_path
 from agent.llm_client import structured_invoke, simple_invoke, truncate_for_context, get_stats
 from agent.observability import langfuse_observe
 from agent.progress import report_progress
@@ -308,6 +310,35 @@ def coder_agent(state: dict) -> dict:
     return _carry(state, coder_state=coder_state)
 
 
+def _posix(path: str) -> str:
+    return PurePosixPath(path.replace("\\", "/")).as_posix()
+
+
+def _written_paths(state: dict) -> list[str]:
+    """The files this run wrote: one per coder step."""
+    skipped = set(state.get("skipped_files", []))
+    return [_posix(step.filepath) for step in state["coder_state"].task_plan.steps if step.filepath not in skipped]
+
+
+def _shown_in_full(paths: list[str]) -> list[str]:
+    """As many as fit. A file is shown whole or not at all (see MAX_INTEGRATOR_CHARS): an update replaces the entire
+    file, so an agent may only update files it was shown in full."""
+    shown, used = [], 0
+    for path in paths:
+        size = len(read_file.invoke({"path": path}))
+        if used + size <= MAX_INTEGRATOR_CHARS:
+            shown.append(path)
+            used += size
+    return shown
+
+
+def _clean_update(update: FileUpdate, current: str) -> tuple[str, list[str]]:
+    """(the file as it should be written, the kinds of secret taken out of it)."""
+    content = _fix_double_escaping(_strip_markdown_fences(update.content), update.filepath)
+    content = _keep_trailing_newline(_fix_escaped_quotes(content, update.filepath, current), current)
+    return redact_new_secrets(content, current)
+
+
 @traceable(name="integrator_agent", run_type="chain")
 @langfuse_observe("integrator_agent", as_type="agent")
 def integrator_agent(state: dict) -> dict:
@@ -318,16 +349,7 @@ def integrator_agent(state: dict) -> dict:
     # whole tree. In repository editing mode PROJECT_ROOT is a real checkout, so
     # reading everything meant the integrator saw a truncated slice of an
     # unrelated codebase and could still return full-file rewrites for it.
-    skipped = set(state.get("skipped_files", []))
-    changed_paths = [step.filepath for step in task_plan.steps if step.filepath not in skipped]
-    # Show each file whole or not at all (see MAX_INTEGRATOR_CHARS): it may only update
-    # files it was shown in full, since an update replaces the entire file.
-    shown, used = [], 0
-    for path in changed_paths:
-        size = len(read_file.invoke({"path": path}))
-        if used + size <= MAX_INTEGRATOR_CHARS:
-            shown.append(path)
-            used += size
+    shown = _shown_in_full(_written_paths(state))
     if not shown:
         return _carry(state, integration_fixes=0)
     project_files = read_selected_project_files(shown)
@@ -337,7 +359,8 @@ def integrator_agent(state: dict) -> dict:
     reference_context = truncate_for_context(state.get("retrieved_context", ""), max_chars=4000)
 
     # Editing runs always carry the repository they edit; a run without one generates a new project.
-    prompt = integrator_prompt(project_files, _plan_summary(task_plan), reference_context, new_project=not state.get("repo_path"))
+    prompt = integrator_prompt(project_files, _plan_summary(task_plan), reference_context, new_project=not state.get("repo_path"),
+                               user_request=state.get("user_prompt", ""))
     try:
         result = structured_invoke(IntegrationResult, prompt, agent="integrator", session_id=state.get("session_id"))
     except Exception as e:
@@ -355,10 +378,7 @@ def integrator_agent(state: dict) -> dict:
                 f"(not written by this run)"
             )
             continue
-        content = _fix_double_escaping(_strip_markdown_fences(update.content), update.filepath)
-        current = read_file.invoke({"path": update.filepath})
-        content = _keep_trailing_newline(_fix_escaped_quotes(content, update.filepath, current), current)
-        content, secrets = redact_new_secrets(content, current)
+        content, secrets = _clean_update(update, read_file.invoke({"path": update.filepath}))
         if secrets:
             redacted.append({"file": update.filepath, "kinds": secrets})
         write_file.invoke({"path": update.filepath, "content": content})
@@ -367,6 +387,91 @@ def integrator_agent(state: dict) -> dict:
     if redacted:
         return _carry(state, integration_fixes=applied, redacted_secrets=[*state.get("redacted_secrets", []), *redacted])
     return _carry(state, integration_fixes=applied)
+
+
+def _find_problems(state: dict) -> list[checks.Problem]:
+    """What the checks find in this run's files. An edit answers only for problems it introduced, so the same checks are
+    run on the repository as it was before."""
+    changed = _written_paths(state)
+    if not changed:
+        return []
+    files, complete = read_files_to_check(changed)
+    if not state.get("repo_path"):
+        return checks.find_problems(files, changed, new_project=True, syntax_only=not complete)
+    originals = captured_originals()
+    before = {p: originals.get(p, text) for p, text in files.items()}
+    before = {p: text for p, text in before.items() if text is not None}       # None: this run created it
+    return checks.new_problems(checks.find_problems(before, changed, new_project=False, syntax_only=not complete),
+                               checks.find_problems(files, changed, new_project=False, syntax_only=not complete))
+
+
+def _repairable(state: dict) -> list[checks.Problem]:
+    """The problems that can be fixed in a file this run wrote, the only ones it may change. A package that isn't listed
+    must not be "fixed" by dropping its import, so that takes a requirements.txt written by this run."""
+    written = set(_written_paths(state))
+    return [p for p in state.get("problems", []) if p.file in written or (p.kind != "package" and written & set(p.related))]
+
+
+@traceable(name="verify", run_type="chain")
+def verify(state: dict) -> dict:
+    """Check the finished files without an AI call. After a repair, keep it only if it left fewer problems."""
+    try:
+        problems = _find_problems(state)
+    except Exception as e:
+        logger.error(f"verify: the checks could not run: {e}", exc_info=True)
+        problems = None
+    undo = state.get("before_repair")
+    if undo is None:
+        problems = problems or []
+        if problems:
+            logger.info(f"verify: found {len(problems)} problem(s): {[str(p) for p in problems[:10]]}")
+        return _carry(state, problems=problems, problems_found=len(problems), problems_left=[str(p) for p in problems])
+
+    if problems is None or checks.severity(problems) >= checks.severity(state["problems"]):
+        for path, content in undo.items():
+            write_file.invoke({"path": path, "content": content})
+        if undo:
+            logger.warning("verify: the repair did not help, so it was undone")
+        return state
+    logger.info(f"verify: the repair left {len(problems)} of {len(state['problems'])} problem(s)")
+    return _carry(state, problems_left=[str(p) for p in problems])
+
+
+@traceable(name="repair_agent", run_type="chain")
+@langfuse_observe("repair_agent", as_type="agent")
+def repair_agent(state: dict) -> dict:
+    """One attempt at the problems `verify` found, shown only the files they are about."""
+    problems = _repairable(state)
+    report_progress(f"Fixing {len(problems)} problem{'' if len(problems) == 1 else 's'} the check found")
+    involved = {path for p in problems for path in (p.file, *p.related)}
+    shown = _shown_in_full([p for p in _written_paths(state) if p in involved])
+    undo, redacted = {}, []
+    try:
+        if shown:
+            result = structured_invoke(IntegrationResult, repair_prompt("\n".join(str(p) for p in problems[:20]), read_selected_project_files(shown)),
+                                       agent="repair", session_id=state.get("session_id"))
+            for update in result.updates:
+                path = _posix(update.filepath)
+                current = read_file.invoke({"path": path}) if path in shown else ""
+                content, secrets = _clean_update(update, current)
+                # Half the file gone is not a repair, even if the problem went with it
+                if path not in shown or len(content) < len(current) / 2:
+                    logger.warning(f"repair_agent: discarding the update for {update.filepath!r}")
+                    continue
+                undo.setdefault(path, current)
+                write_file.invoke({"path": path, "content": content})
+                if secrets:
+                    redacted.append({"file": path, "kinds": secrets})
+    except Exception as e:
+        # The files are as good as they were without this step, and the reply lists what is wrong with them.
+        logger.error(f"repair_agent: the repair could not run: {e}", exc_info=True)
+    return _carry(state, before_repair=undo, redacted_secrets=[*state.get("redacted_secrets", []), *redacted])
+
+
+def _after_verify(state: dict) -> str:
+    # Once, and not when the final check itself couldn't reach an AI.
+    first_time = "before_repair" not in state and not state.get("unchecked")
+    return "repair" if first_time and _repairable(state) else END
 
 
 @traceable(name="repository_agent", run_type="chain")
@@ -425,6 +530,15 @@ def explainer_agent(state: dict) -> dict:
     return _carry(state, answer=answer)
 
 
+def _add_verify_and_repair(graph: StateGraph) -> None:
+    """integrator -> verify -> (repair -> verify again, once, if a check failed) -> END"""
+    graph.add_node("verify", verify)
+    graph.add_node("repair", repair_agent)
+    graph.add_edge("integrator", "verify")
+    graph.add_conditional_edges("verify", _after_verify, {"repair": "repair", END: END})
+    graph.add_edge("repair", "verify")
+
+
 # Project Generation Graph (no repository context)
 project_generation_graph = StateGraph(dict)
 project_generation_graph.add_node("planner", planner_agent)
@@ -441,7 +555,7 @@ project_generation_graph.add_conditional_edges(
     lambda s: "integrator" if s.get("status") == "DONE" else "coder",
     {"integrator": "integrator", "coder": "coder"},
 )
-project_generation_graph.add_edge("integrator", END)
+_add_verify_and_repair(project_generation_graph)
 
 project_generation_agent = project_generation_graph.compile()
 
@@ -463,7 +577,7 @@ repository_editing_graph.add_conditional_edges(
     lambda s: "integrator" if s.get("status") == "DONE" else "coder",
     {"integrator": "integrator", "coder": "coder"},
 )
-repository_editing_graph.add_edge("integrator", END)
+_add_verify_and_repair(repository_editing_graph)
 
 repository_editing_agent = repository_editing_graph.compile()
 

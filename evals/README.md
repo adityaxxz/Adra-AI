@@ -11,6 +11,7 @@ evals/
   evaluators/                             structural.py (no LLM) · retrieval.py · judge.py (Gemini 3.5 Flash-Lite)
   run_eval.py                             CLI harness          calibrate_judge.py   checks the judge itself
   export_seeds.py                         real prompts from agent_runs -> candidates for review
+  repair_eval.py                          breaks 20 working projects, counts how many the repair step fixes
 ```
 
 ## Run
@@ -25,6 +26,7 @@ python -m evals.run_eval --judge-model gemini-3.5-flash      # a different judge
 python -m evals.run_eval --min-interval 20              # pace the agent's LLM calls (Groq's free tier caps tokens/minute)
 python -m evals.run_eval --judge-all                    # also judge cases that already failed a deterministic check
 python -m evals.calibrate_judge                          # does the judge agree with labelled good/bad outputs?
+python -m evals.repair_eval                              # how often does the repair step fix a broken project? (~30k tokens)
 ```
 
 **Keys and judge.** If `GROQ_API_KEY_TEST` / `GOOGLE_API_KEY_TEST` are set (e.g. in `.env`), the evals use them instead of the app's keys (`evals/keys.py`). The judge is `gemini-3.5-flash-lite` (20/20 on calibration, 500 requests/day free); the 2.5 models are closed to new Google accounts. The Gemini backup the app uses when Groq can't answer is off here, so every case measures the same model.
@@ -53,6 +55,17 @@ a temp directory and a timeout, but it is *not* a sandbox. Leave it off if you d
 
 A case **passes** when no required check fails. Pipeline crashes are `error`s and count *against* the pass rate.
 Structural and judge pass rates are reported separately because the judge is the noisier signal.
+
+The structural rules live in `agent/checks.py`, which the agents also check their own work with before finishing a run. So a
+better structural score is partly the agents passing their own check: judge a change to the agents by the executable and judge
+results. For the same reason a repair counts in `repair_eval` only if the project's own case passes again, running the code
+wherever the case can. JavaScript is the exception: the agents use tree-sitter, the evals `node --check`.
+
+Measured on 2026-12-27: `repair_eval` 17 of 20 on the first run, 20 of 20 once the repair was told which files and modules do
+exist (a fix made from those three misses, so the second number is not on unseen cases); 16 of the 20 are confirmed by running code.
+
+The rules changed on 2026-12-27 (a package installed by a listed one no longer counts as missing, a page served by a Python app
+may use addresses like `/static/app.js`), so compare structural scores with older reports only after re-scoring.
 
 ## Adding a case
 

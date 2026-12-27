@@ -6,21 +6,17 @@ Every check returns an `Outcome`; `passed=None` means "could not be evaluated"
 """
 import ast
 import fnmatch
-import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
+from agent import checks
 from evals.evaluators.outcome import Outcome, fail, ok, skipped
-
-CODE_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css"}
-_EXTERNAL_REF = re.compile(r"^([a-z][a-z0-9+.-]*:|//|#)", re.I)
 
 
 def _match(files: dict, pattern: str) -> list[str]:
@@ -40,30 +36,22 @@ def files_exist(files: dict, patterns: list[str]) -> Outcome:
     return ok("files_exist", f"{len(patterns)} pattern(s) matched")
 
 
+def _outcome(name: str, problems: list, checked: str) -> Outcome:
+    return fail(name, "; ".join(str(p) for p in problems[:8])) if problems else ok(name, checked)
+
+
 def python_parses(files: dict) -> Outcome:
     py = [p for p in files if p.endswith(".py")]
     if not py:
         return skipped("python_parses", "no .py files")
-    errors = []
-    for p in py:
-        try:
-            ast.parse(files[p])
-        except SyntaxError as e:
-            errors.append(f"{p}:{e.lineno}: {e.msg}")
-    return fail("python_parses", "; ".join(errors)) if errors else ok("python_parses", f"{len(py)} file(s)")
+    return _outcome("python_parses", checks.python_syntax(files), f"{len(py)} file(s)")
 
 
 def json_valid(files: dict) -> Outcome:
     js = [p for p in files if p.endswith(".json")]
     if not js:
         return skipped("json_valid", "no .json files")
-    errors = []
-    for p in js:
-        try:
-            json.loads(files[p])
-        except ValueError as e:
-            errors.append(f"{p}: {e}")
-    return fail("json_valid", "; ".join(errors)) if errors else ok("json_valid", f"{len(js)} file(s)")
+    return _outcome("json_valid", checks.json_syntax(files), f"{len(js)} file(s)")
 
 
 def js_parses(files: dict) -> Outcome:
@@ -88,230 +76,43 @@ def js_parses(files: dict) -> Outcome:
     return fail("js_parses", "; ".join(errors)) if errors else ok("js_parses", f"{len(js)} file(s)")
 
 
-# --------------------------------------------------------------------- python imports
-
-def _module_index(files: dict) -> dict:
-    """dotted module name -> file path, for every .py file in the project."""
-    mods = {}
-    for path in files:
-        if not path.endswith(".py"):
-            continue
-        parts = list(PurePosixPath(path).with_suffix("").parts)
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-        if parts:
-            mods[".".join(parts)] = path
-    return mods
-
-
-def _defined_names(tree: ast.Module) -> Optional[set]:
-    """Names a module defines at its top level, or None if it star-imports (unknowable)."""
-    names: set = set()
-
-    def visit(body):
-        for node in body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names.add(node.name)
-            elif isinstance(node, ast.Assign):
-                for t in node.targets:
-                    for n in ast.walk(t):
-                        if isinstance(n, ast.Name):
-                            names.add(n.id)
-            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(node.target, ast.Name):
-                names.add(node.target.id)
-            elif isinstance(node, ast.Import):
-                for a in node.names:
-                    names.add((a.asname or a.name).split(".")[0])
-            elif isinstance(node, ast.ImportFrom):
-                for a in node.names:
-                    if a.name == "*":
-                        names.add("*")
-                    names.add(a.asname or a.name)
-            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
-                for attr in ("body", "orelse", "finalbody"):
-                    visit(getattr(node, attr, []) or [])
-                for h in getattr(node, "handlers", []) or []:
-                    visit(h.body)
-
-    visit(tree.body)
-    return None if "*" in names else names
-
+# ------------------------------------------------------------- how the files fit together
+# The rules are in agent/checks.py, which the agents check their own work with.
 
 def imports_resolve(files: dict) -> Outcome:
-    """Every import of a *project-local* module must resolve, and every name imported
-    from one must actually be defined there. Stdlib and third-party imports are ignored
-    (see `declared_dependencies` for those)."""
-    mods = _module_index(files)
+    mods = checks.module_index(files)
     if not mods:
         return skipped("imports_resolve", "no .py files")
-    roots = {m.split(".")[0] for m in mods}
-    trees, errors = {}, []
-    for dotted, path in mods.items():
-        try:
-            trees[dotted] = ast.parse(files[path])
-        except SyntaxError:
-            return fail("imports_resolve", f"cannot check: {path} does not parse")
-
-    def is_package_prefix(name):
-        return any(m.startswith(name + ".") for m in mods)
-
-    def check_from(path, module, names, lineno):
-        if module in mods:
-            defined = _defined_names(trees[module])
-            for n in names:
-                if n == "*" or defined is None:
-                    continue
-                if n not in defined and f"{module}.{n}" not in mods:
-                    errors.append(f"{path}:{lineno}: '{n}' is not defined in {mods[module]}")
-        elif is_package_prefix(module):
-            for n in names:
-                if n != "*" and f"{module}.{n}" not in mods:
-                    errors.append(f"{path}:{lineno}: package '{module}' has no module '{n}'")
-        else:
-            errors.append(f"{path}:{lineno}: module '{module}' does not exist in the project")
-
-    for dotted, path in mods.items():
-        pkg = dotted.split(".")[:-1] if not path.endswith("__init__.py") else dotted.split(".")
-        for node in ast.walk(trees[dotted]):
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    if a.name.split(".")[0] in roots and a.name not in mods and not is_package_prefix(a.name):
-                        errors.append(f"{path}:{node.lineno}: module '{a.name}' does not exist in the project")
-            elif isinstance(node, ast.ImportFrom):
-                names = [a.name for a in node.names]
-                if node.level:                                   # relative import
-                    base = pkg[: len(pkg) - (node.level - 1)] if node.level > 1 else pkg
-                    module = ".".join(base + ([node.module] if node.module else []))
-                    if module:
-                        check_from(path, module, names, node.lineno)
-                elif node.module and node.module.split(".")[0] in roots:
-                    check_from(path, node.module, names, node.lineno)
-    return fail("imports_resolve", "; ".join(sorted(set(errors))[:8])) if errors else ok("imports_resolve", f"{len(mods)} module(s)")
-
-
-_ALIASES = {"yaml": "pyyaml", "pil": "pillow", "sklearn": "scikit_learn", "cv2": "opencv_python", "bs4": "beautifulsoup4",
-            "dotenv": "python_dotenv", "jwt": "pyjwt", "jose": "python_jose", "dateutil": "python_dateutil",
-            "multipart": "python_multipart", "flask_cors": "flask_cors", "psycopg2": "psycopg2_binary",
-            "uvicorn": "uvicorn", "starlette": "starlette"}
+    if broken := checks.python_syntax(files):
+        return fail("imports_resolve", f"cannot check: {broken[0].file} does not parse")
+    return _outcome("imports_resolve", checks.local_imports(files), f"{len(mods)} module(s)")
 
 
 def declared_dependencies(files: dict) -> Outcome:
-    """Third-party imports should appear in requirements.txt (soft check: import and package
-    names differ, so a small alias table is used and unknown cases are not flagged)."""
-    req = next((files[p] for p in files if PurePosixPath(p).name == "requirements.txt"), None)
-    if req is None:
+    if not any(PurePosixPath(p).name == "requirements.txt" for p in files):
         return skipped("declared_dependencies", "no requirements.txt")
-    declared = set()
-    for line in req.splitlines():
-        line = line.split("#")[0].strip()
-        if line and not line.startswith("-"):
-            declared.add(re.split(r"[<>=!~\[; ]", line)[0].lower().replace("-", "_"))
-    mods = _module_index(files)
-    roots = {m.split(".")[0] for m in mods}
-    stdlib = set(sys.stdlib_module_names) | {"__future__"}
-    missing = set()
-    for path in (p for p in files if p.endswith(".py")):
-        try:
-            tree = ast.parse(files[path])
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                names = [node.module]
-            for n in names:
-                top = n.split(".")[0]
-                if top in stdlib or top in roots:
-                    continue
-                key = _ALIASES.get(top.lower(), top.lower()).replace("-", "_")
-                if key not in declared:
-                    missing.add(top)
-    return fail("declared_dependencies", f"imported but not in requirements.txt: {sorted(missing)}") if missing \
-        else ok("declared_dependencies", f"{len(declared)} declared")
-
-
-# ----------------------------------------------------------------------- web projects
-
-class _Refs(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.refs, self.ids = [], set()
-
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if a.get("id"):
-            self.ids.add(a["id"])
-        if tag == "script" and a.get("src"):
-            self.refs.append(a["src"])
-        if tag == "link" and a.get("href") and "stylesheet" in (a.get("rel") or ""):
-            self.refs.append(a["href"])
+    return _outcome("declared_dependencies", checks.missing_packages(files), "every import is listed")
 
 
 def html_refs_resolve(files: dict) -> Outcome:
-    """Local <script src> / <link rel=stylesheet href> targets must exist."""
     html = [p for p in files if p.endswith(".html")]
     if not html:
         return skipped("html_refs_resolve", "no .html files")
-    missing = []
-    for p in html:
-        parser = _Refs()
-        parser.feed(files[p])
-        for ref in parser.refs:
-            if _EXTERNAL_REF.match(ref):
-                continue
-            target = os.path.normpath(os.path.join(os.path.dirname(p), ref.split("?")[0].split("#")[0])).replace("\\", "/")
-            if target not in files:
-                missing.append(f"{p} -> {ref}")
-    return fail("html_refs_resolve", f"missing: {missing}") if missing else ok("html_refs_resolve", f"{len(html)} page(s)")
-
-
-_ID_REFS = [re.compile(r"""getElementById\(\s*['"]([^'"]+)['"]\s*\)"""),
-            re.compile(r"""querySelector(?:All)?\(\s*['"]#([\w-]+)['"]""")]
-_ID_DEFS = [re.compile(r"""\bid\s*=\s*\\?["']([\w-]+)"""), re.compile(r"""\.id\s*=\s*['"]([\w-]+)['"]"""),
-            re.compile(r"""setAttribute\(\s*['"]id['"]\s*,\s*['"]([\w-]+)['"]""")]
+    return _outcome("html_refs_resolve", checks.missing_html_files(files), f"{len(html)} page(s)")
 
 
 def dom_ids_resolve(files: dict) -> Outcome:
-    """Element ids that JS looks up must exist in the HTML (or be created by the JS itself)."""
-    html = [p for p in files if p.endswith(".html")]
-    js = [p for p in files if p.endswith((".js", ".jsx", ".ts", ".tsx"))]
-    if not html or not js:
+    if not any(p.endswith(".html") for p in files) or not any(p.endswith((".js", ".jsx", ".ts", ".tsx")) for p in files):
         return skipped("dom_ids_resolve", "needs both html and js files")
-    defined = set()
-    for p in html:
-        parser = _Refs()
-        parser.feed(files[p])
-        defined |= parser.ids
-    for p in js:
-        for rx in _ID_DEFS:
-            defined |= set(rx.findall(files[p]))
-    missing = sorted({f"{i} (used in {p})" for p in js for rx in _ID_REFS for i in rx.findall(files[p]) if i not in defined})
-    return fail("dom_ids_resolve", f"JS looks up ids that no HTML defines: {missing}") if missing else ok("dom_ids_resolve")
-
-
-# ------------------------------------------------------------------ content heuristics
-
-# A marker is TODO/FIXME/XXX in capitals right after a comment opener, or `todo:`/`fixme:` in any case. Matching them
-# case-insensitively after "#" flagged `#todo-list { }` (a CSS id), `href="#todo"` and "/* Todo list styles */" in every
-# to-do app. "#" only opens a comment in Python here.
-_MARKER = r"(?:(?-i:TODO|FIXME|XXX)\b|(?i:todo|fixme)\s*:)"
-_PLACEHOLDER = re.compile(r"(//|/\*|<!--)\s*" + _MARKER + r"|raise\s+NotImplementedError|\b(implement (me|this|here)|your code here)\b", re.I)
-_PLACEHOLDER_PY = re.compile(r"#\s*" + _MARKER, re.I)
+    return _outcome("dom_ids_resolve", checks.missing_element_ids(files), "")
 
 
 def no_placeholders(files: dict) -> Outcome:
     """Code must not ship TODO/FIXME comments or NotImplementedError stubs (the coder prompt forbids them)."""
-    hits = []
-    for p, text in files.items():
-        if PurePosixPath(p).suffix not in CODE_EXTS:
-            continue
-        for i, line in enumerate(text.splitlines(), 1):
-            if _PLACEHOLDER.search(line) or (p.endswith(".py") and _PLACEHOLDER_PY.search(line)):
-                hits.append(f"{p}:{i}")
-    return fail("no_placeholders", f"placeholders at {hits[:6]}") if hits else ok("no_placeholders")
+    return _outcome("no_placeholders", checks.placeholders(files), "")
 
+
+# ------------------------------------------------------------------ content heuristics
 
 def _select(files: dict, pattern: Optional[str]) -> dict:
     return files if not pattern else {p: files[p] for p in _match(files, pattern)}

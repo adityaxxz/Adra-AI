@@ -7,7 +7,8 @@ from typing import Tuple, Optional
 
 from langchain_core.tools import tool
 
-from agent.repository.scanner import IGNORE_DIRS
+from agent.repository.code_aware_chunker import is_generated
+from agent.repository.scanner import IGNORE_DIRS, is_own_file
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,11 @@ def end_original_capture() -> dict:
     captured = _originals.get() or {}
     _originals.set(None)
     return captured
+
+
+def captured_originals() -> dict:
+    """What has been captured so far, while still capturing."""
+    return dict(_originals.get() or {})
 
 
 def restore_originals() -> None:
@@ -195,6 +201,35 @@ def closest_existing_path(path: str, existing: list[str], cutoff: float = 0.8) -
         and difflib.SequenceMatcher(None, name, e.rpartition("/")[2]).ratio() >= cutoff
     ]
     return matches[0] if len(matches) == 1 else None
+
+
+# Limits for the checks after a run (agent/checks.py): parsing holds up every other user's request.
+MAX_CHECKED_FILE_CHARS = 200_000
+MAX_CHECKED_CHARS = 1_000_000
+_CHECKED_TYPES = {".py", ".html", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".css", ".json", ".txt"}
+
+
+def read_files_to_check(changed: list[str]) -> tuple[dict[str, str], bool]:
+    """(every project file with its text, whether that is all of it). Only the types the checks read are opened, others are
+    "" so that they still count as existing. False means some code was too large to read: the files that were written can
+    still be checked one by one, but not how the project fits together."""
+    root = get_project_root()
+    files, complete, total = {}, True, 0
+    written = {p.replace("\\", "/") for p in changed}
+    for path in sorted(list_project_paths(), key=lambda p: p not in written):       # what was written comes first
+        p, files[path] = root / path, ""
+        suffix = p.suffix.lower()
+        if suffix not in _CHECKED_TYPES or not is_own_file(p, root) or is_generated(path):
+            continue
+        if suffix in (".json", ".css", ".txt") and path not in written and not p.name.startswith("requirements"):
+            continue
+        size = p.stat().st_size
+        if size > MAX_CHECKED_FILE_CHARS or total + size > MAX_CHECKED_CHARS:
+            complete = False
+            continue
+        total += size
+        files[path] = p.read_text(encoding="utf-8-sig", errors="replace")
+    return files, complete
 
 
 def read_sibling_files_context(exclude_path: str) -> str:

@@ -68,6 +68,10 @@ tokenizers==0.23.1
 huggingface-hub==1.16.1
 xxhash==3.7.0
 
+# ── Checking written code ─────────────────────────────────────────────────────
+tree-sitter==0.27.0
+tree-sitter-javascript==0.25.0
+
 # ── HTTP / Networking ──────────────────────────────────────────────────────────
 httpx==0.28.1
 httpcore==1.0.9

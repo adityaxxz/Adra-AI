@@ -138,7 +138,9 @@ class Runner:
         fixes = task_result.get("integration_fixes")
         if fixes is None:
             fixes = (task_result.get("result") or {}).get("integration_fixes")
-        return {"llm_calls": m.get("llm_calls", 0), "input_tokens": m.get("input_tokens", 0), "output_tokens": m.get("output_tokens", 0),
+        state = task_result.get("result") or {}
+        return {"problems_found": state.get("problems_found"), "problems_left": state.get("problems_left"),
+                "llm_calls": m.get("llm_calls", 0), "input_tokens": m.get("input_tokens", 0), "output_tokens": m.get("output_tokens", 0),
                 "cost_usd": m.get("cost_usd", 0.0), "retries": m.get("retries", 0), "llm_latency_ms": m.get("latency_ms", 0.0),
                 "integration_fixes": fixes, "per_agent": m.get("per_agent", {})}
 

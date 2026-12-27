@@ -33,7 +33,8 @@ def _renders() -> dict:
                   P.coder_prompt("f.py", "TASK", "EXISTING", "SIBLINGS", "SUMMARY", "REPO")],
         "integrator": [P.integrator_prompt("FILES", "SUMMARY"),
                        P.integrator_prompt("FILES", "SUMMARY", "REFERENCE"),
-                       P.integrator_prompt("FILES", "SUMMARY", new_project=True)],
+                       P.integrator_prompt("FILES", "SUMMARY", new_project=True, user_request="REQUEST")],
+        "repair": [P.repair_prompt("PROBLEMS", "FILES")],
         "explainer": [P.explainer_prompt("QUESTION", "REPO"), P.explainer_prompt("QUESTION", "REPO", "HISTORY")],
     }
 
@@ -55,7 +56,7 @@ def test_mode_prompts_name_only_versioned_prompts():
     for mode, names in P.MODE_PROMPTS.items():
         assert set(names) <= set(P.PROMPT_VERSIONS), mode
     assert P.prompt_versions_for("question_answering") == {"explainer": P.PROMPT_VERSIONS["explainer"]}
-    assert set(P.prompt_versions_for("editing")) == {"edit_planner", "coder", "integrator"}
+    assert set(P.prompt_versions_for("editing")) == {"edit_planner", "coder", "integrator", "repair"}
     assert P.prompt_versions_for("unknown") == {}
 
 
@@ -81,7 +82,7 @@ def test_the_check_catches_a_changed_prompt(monkeypatch):
     before = current_fingerprints()
     monkeypatch.setattr(P, "UNTRUSTED_NOTICE", P.UNTRUSTED_NOTICE + " extra")
     after = current_fingerprints()
-    assert {n for n in before if before[n]["sha"] != after[n]["sha"]} == {"edit_planner", "coder", "integrator", "explainer"}
+    assert {n for n in before if before[n]["sha"] != after[n]["sha"]} == {"edit_planner", "coder", "integrator", "repair", "explainer"}
 
 
 if __name__ == "__main__":

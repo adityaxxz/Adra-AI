@@ -52,8 +52,8 @@ def test_a_run_that_died_before_any_llm_call_has_zeroes_not_errors():
 def test_a_run_records_the_versions_of_the_prompts_its_mode_used():
     from agent.prompts import PROMPT_VERSIONS as V
     assert _build({"success": True}, "question_answering").prompt_versions == {"explainer": V["explainer"]}
-    assert _build({"success": True}, "editing").prompt_versions == {k: V[k] for k in ("edit_planner", "coder", "integrator")}
-    assert set(_build({"success": True}, "generation").prompt_versions) == {"planner", "architect", "coder", "integrator"}
+    assert _build({"success": True}, "editing").prompt_versions == {k: V[k] for k in ("edit_planner", "coder", "integrator", "repair")}
+    assert set(_build({"success": True}, "generation").prompt_versions) == {"planner", "architect", "coder", "integrator", "repair"}
 
 
 def test_qa_runs_have_no_integration_fixes():
@@ -99,7 +99,7 @@ async def test_record_agent_run_saves_the_run_and_its_steps(db_session_maker):
         await _seed_session(db)
         saved = await run_store.record_agent_run(
             db, session_id="s1", mode="editing", prompt="add a thing",
-            task_result={"success": True, "metrics": METRICS, "result": {"integration_fixes": 1}},
+            task_result={"success": True, "metrics": METRICS, "result": {"integration_fixes": 1, "problems_found": 2, "problems_left": ["a.py: x"]}},
             provider="groq", model="openai/gpt-oss-120b",
         )
     assert saved is not None
@@ -108,9 +108,10 @@ async def test_record_agent_run_saves_the_run_and_its_steps(db_session_maker):
         steps = (await db.execute(select(RunStep).where(RunStep.run_id == run.id))).scalars().all()
     assert (run.session_id, run.mode, run.status, run.provider) == ("s1", "editing", "success", "groq")
     assert run.input_tokens == 1200 and run.cost_usd == pytest.approx(0.00123) and run.integration_fixes == 1
+    assert (run.problems_found, run.problems_left) == (2, 1)
     assert run.created_at is not None
     assert sorted(s.agent for s in steps) == ["coder", "edit_planner", "integrator"]
-    assert set(run.prompt_versions) == {"edit_planner", "coder", "integrator"}, "versions survive the database round trip"
+    assert set(run.prompt_versions) == {"edit_planner", "coder", "integrator", "repair"}, "versions survive the database round trip"
 
 
 @pytestmark_db

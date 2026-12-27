@@ -7,7 +7,7 @@
 
 A multi-agent Codebase Intelligence platform that turns natural-language prompts into working codebases or edits existing repositories. Built with [LangGraph](https://langchain-ai.github.io/langgraph/) and LangChain, it is a web application with live progress and three workflows, each its own graph:
 
-1. **Project Generation** — Creates new projects from scratch using a four-stage pipeline (Planner → Architect → Coder → Integrator) without repository context.
+1. **Project Generation** — Creates new projects from scratch using a four-stage pipeline (Planner → Architect → Coder → Integrator), then checked and repaired, without repository context.
 2. **Repository-Aware Editing** — Edits existing repositories using a repository-aware graph (Repository Agent → Edit Planner → Coder → Integrator) backed by context-aware RAG.
 3. **Question Answering** — Answers questions about a repository without changing it (Repository Agent → Explainer).
 
@@ -89,6 +89,8 @@ flowchart LR
     D[Coder]
     E{Tasks Complete?}
     F[Integrator]
+    V{Checks pass?}
+    R[Repair, once]
     G([Generated Project])
 
     A --> B
@@ -99,13 +101,17 @@ flowchart LR
     E -->|No| D
     E -->|Yes| F
 
-    F --> G
+    F --> V
+    V -->|Yes| G
+    V -->|No| R
+    R --> V
 ```
 
 1. **Planner** — Converts your prompt into a structured project plan: app name, description, tech stack, features, and target files.
 2. **Architect** — Breaks the plan into ordered implementation steps, each with a file path and detailed task description. One step per file, ordered by dependency.
 3. **Coder** — Executes one step at a time using file tools (`read_file`, `write_file`) to create and update code. Each step receives context from already-written sibling files so imports, exports, and APIs stay aligned as the project grows.
-4. **Integrator** — After all coder steps finish, reads the full project and fixes cross-file issues: missing exports, mismatched imports, wrong paths, and logic bugs that block end-to-end behavior. Only files that need correction are rewritten.
+4. **Integrator** — After all coder steps finish, reads the full project and fixes cross-file issues: missing exports, mismatched imports, wrong paths, and logic bugs that block end-to-end behavior. Only files that need correction are rewritten. It also compares the files with your own words, so a field you called `body` isn't built as `content`.
+5. **Verify and repair** — Checks the finished files without an AI call and without running them: Python, JSON and JavaScript syntax, names nothing defines, imports between project files, packages missing from `requirements.txt`, HTML files and element ids that don't exist, leftover TODOs. Only if something fails, one repair call gets the exact errors and the files they are about. If the repair doesn't leave fewer problems it is undone, and whatever remains is listed in the reply.
 
 ### Repository-Aware Editing Mode
 
@@ -118,6 +124,8 @@ flowchart LR
     D[Coder]
     E{Tasks Complete?}
     F[Integrator]
+    V{Checks pass?}
+    R[Repair, once]
     G([Updated Project])
 
     A --> B
@@ -128,13 +136,17 @@ flowchart LR
     E -->|No| D
     E -->|Yes| F
 
-    F --> G
+    F --> V
+    V -->|Yes| G
+    V -->|No| R
+    R --> V
 ```
 
 1. **Repository Agent** — Scans, chunks, and indexes the repository into Qdrant vector store; retrieves relevant code snippets via semantic search
 2. **Edit Planner** — A single planning call that replaces the Planner + Architect pair used for generation. It is grounded in the repository's real file listing (with `.git`, `node_modules`, `.venv` etc. filtered out) plus the retrieved code, and returns an `EditPlan`: a one-line summary and an ordered list of file edits (`filepath` + `change_description`, dependencies first). It prefers modifying existing files over creating new ones, and has no name/tech-stack/features fields, so it can't invent greenfield details just to change one file. The plan is adapted into the same `TaskPlan` the Coder already consumes.
 3. **Coder** — Implements each edit using the file's current contents, sibling files, and repository-specific code snippets
 4. **Integrator** — Reviews **only the files changed in this run** (plus read-only retrieved context) for cross-file issues. A write guard discards any update to a file the Coder didn't touch, so it can never overwrite unrelated repository files
+5. **Verify and repair** — The same checks and single repair as above, comparing the repository before and after, so an edit answers only for problems it introduced
 
 > Generation mode keeps the Planner → Architect pair: when files don't exist yet, there are real contracts between new files to design. For edits, the files and their contracts already exist, so a second planning pass mostly restated the first.
 
@@ -443,7 +455,7 @@ npm run dev
 ### Running Tests
 
 ```bash
-# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~760 tests)
+# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~850 tests)
 pip install -r requirements.txt -r requirements-test.txt
 pytest
 
@@ -465,7 +477,7 @@ the same commands on every push and pull request.
 `evals/` contains a golden dataset and a harness that run the real generation, editing and Q&A
 pipelines and score them with deterministic checks (syntax, cross-file imports, surgical-edit
 checks), optional executable checks, retrieval metrics and an LLM judge. See
-[`evals/README.md`](evals/README.md). It makes real LLM calls, so it is not part of `pytest`.
+[`evals/README.md`](evals/README.md). It makes real LLM calls, so it is not part of `pytest`. A second benchmark, `python -m evals.repair_eval`, breaks 20 working projects on purpose and counts how many the repair step fixes.
 
 A manual GitHub Actions workflow (**Evals (quality gate)**) runs the same evals and fails if clearly fewer cases pass than a saved reference run. In production, an LLM judge grades a sample of real runs plus every thumbs-down reply; admins see the results at `/admin/evals`.
 
@@ -479,7 +491,8 @@ Adra-AI/
 │   ├── graph.py          # LangGraph orchestration (3 compiled graphs)
 │   ├── llm_client.py     # LLM client: throttling, retries, several providers, Gemini backup
 │   ├── rate_limit.py     # Waits out provider rate limits (429 retry hints)
-│   ├── prompts.py        # Versioned prompt templates (Planner, Edit Planner, Architect, Coder, Integrator, Explainer)
+│   ├── prompts.py        # Versioned prompt templates (Planner, Edit Planner, Architect, Coder, Integrator, Repair, Explainer)
+│   ├── checks.py         # Checks written code without AI and without running it (syntax, imports, packages, HTML)
 │   ├── guardrails.py     # Replaces credentials the agents write with placeholders
 │   ├── observability.py  # Run metrics, LangSmith/Langfuse tracing helpers
 │   ├── progress.py       # Per-run progress messages shown in the chat

@@ -200,6 +200,9 @@ class AgentRun(Base):
     latency_ms = Column(Float, default=0.0, nullable=False)
     retries = Column(Integer, default=0, nullable=False)
     integration_fixes = Column(Integer, default=0, nullable=False)
+    # What the checks without AI found (agent/checks.py), and what was left after the repair. NULL: not checked (questions).
+    problems_found = Column(Integer, nullable=True)
+    problems_left = Column(Integer, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 

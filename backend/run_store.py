@@ -26,6 +26,7 @@ def build_agent_run(*, session_id: str, mode: str, prompt: str, task_result: dic
     """
     metrics = task_result.get("metrics") or {}
     success = bool(task_result.get("success"))
+    state = task_result.get("result") or {}
 
     run = AgentRun(
         id=str(uuid.uuid4()),
@@ -44,6 +45,8 @@ def build_agent_run(*, session_id: str, mode: str, prompt: str, task_result: dic
         latency_ms=metrics.get("latency_ms", 0.0),
         retries=metrics.get("retries", 0),
         integration_fixes=_integration_fixes(task_result),
+        problems_found=state.get("problems_found"),
+        problems_left=None if state.get("problems_left") is None else len(state["problems_left"]),
     )
     for agent, bucket in (metrics.get("per_agent") or {}).items():
         run.steps.append(RunStep(

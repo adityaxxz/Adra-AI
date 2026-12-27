@@ -185,6 +185,7 @@ async def lifespan(app: FastAPI):
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS repository_id VARCHAR;"))
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS prompt_edits INTEGER DEFAULT 0 NOT NULL;"))
         await conn.execute(text("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS prompt_versions JSON;"))
+        await conn.execute(text("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS problems_found INTEGER, ADD COLUMN IF NOT EXISTS problems_left INTEGER;"))
         await conn.execute(SEPARATE_CLONE_FOLDERS)
     await fail_orphaned_runs()
     leftovers = asyncio.create_task(remove_deleted_indexes())   # noqa: F841 - in the background; kept so it isn't collected

@@ -38,6 +38,8 @@ _INTERNAL_STATE_KEYS = {
     "retrieved_context",
     "history",
     "previous_question",
+    "problems",
+    "before_repair",
     "named_files",
 }
 
@@ -121,7 +123,16 @@ def _only_changed(edited: Dict[str, str], originals: Dict[str, Optional[str]]) -
 UNCHECKED = "The final check that everything fits together could not run, so look it over before you rely on it."
 
 
-def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, redacted: Optional[list] = None, unchecked: bool = False) -> str:
+def _problems_note(problems: list, shown: int = 5) -> str:
+    """What the checks found and the agents didn't manage to fix, for the user's reply."""
+    if not problems:
+        return ""
+    more = f"; and {len(problems) - shown} more" if len(problems) > shown else ""
+    return f"Worth a look, this may not work yet: {'; '.join(problems[:shown])}{more}."
+
+
+def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, redacted: Optional[list] = None, unchecked: bool = False,
+                     problems: Optional[list] = None) -> str:
     """The reply shown for an editing run: what changed, the planner's one-line summary
     (which also carries anything it couldn't do), files it declined to touch, and secrets it replaced."""
     parts = [f"✅ Done! Edited {len(edited)} file(s): {', '.join(edited)}" if edited else "No files were changed."]
@@ -133,6 +144,8 @@ def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, r
         parts.append(describe_redactions(redacted))
     if unchecked and edited:
         parts.append(UNCHECKED)
+    if problems and edited:
+        parts.append(_problems_note(problems))
     return "\n\n".join(parts)
 
 
@@ -213,7 +226,7 @@ class BackgroundTaskManager:
                 "result": _serializable_result(result),
                 "files": files,
                 "integration_fixes": fixes,
-                "note": UNCHECKED if result.get("unchecked") else None,
+                "note": " ".join(filter(None, [UNCHECKED if result.get("unchecked") else "", _problems_note(result.get("problems_left") or [])])) or None,
                 "metrics": metrics,
                 "task_id": task_id
             }
@@ -331,7 +344,7 @@ class BackgroundTaskManager:
             task_plan = getattr(result.get("coder_state"), "task_plan", None)
             summary = _editing_message(
                 edited_file_names, getattr(task_plan, "edit_summary", None), result.get("skipped_files") or [],
-                result.get("redacted_secrets") or [], bool(result.get("unchecked")),
+                result.get("redacted_secrets") or [], bool(result.get("unchecked")), result.get("problems_left") or [],
             )
             await reporter.complete({
                 "edited_files": edited_files,

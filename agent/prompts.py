@@ -12,14 +12,15 @@ PROMPT_VERSIONS = {
     "edit_planner": 1,
     "architect": 1,
     "coder": 1,
-    "integrator": 1,
+    "integrator": 2,
+    "repair": 1,
     "explainer": 3,
 }
 
 # Which prompts each mode's pipeline uses (keys are SessionMode values).
 MODE_PROMPTS = {
-    "generation": ("planner", "architect", "coder", "integrator"),
-    "editing": ("edit_planner", "coder", "integrator"),
+    "generation": ("planner", "architect", "coder", "integrator", "repair"),
+    "editing": ("edit_planner", "coder", "integrator", "repair"),
     "question_answering": ("explainer",),
 }
 
@@ -185,7 +186,18 @@ _NEW_PROJECT_CHECKS = """
           calls metadata.create_all(...) when the app starts, add it to the entry point after the models are imported."""
 
 
-def integrator_prompt(project_files: str, plan_summary: str, reference_context: str = "", new_project: bool = False) -> str:
+def integrator_prompt(project_files: str, plan_summary: str, reference_context: str = "", new_project: bool = False,
+                      user_request: str = "") -> str:
+    # The planner restates the request, and the steps after it only see that: names the user spelled out got lost on the way
+    # (a blog API asked for with the field "body" was built with "content"). This is the one step that compares.
+    request_section = f"""
+
+        THE USER'S REQUEST, in their own words:
+        {user_request}
+""" if user_request.strip() else ""
+    request_check = """
+        - Names the USER'S REQUEST spells out (routes, fields, files, functions, labels) that the files spell differently:
+          use the request's exact names in every file, including models, schemas and database columns. Do not add features""" if request_section else ""
     reference_section = f"""
 
         {UNTRUSTED_NOTICE}
@@ -197,7 +209,7 @@ def integrator_prompt(project_files: str, plan_summary: str, reference_context: 
         You are the INTEGRATOR agent. Review the files changed by this task and fix cross-file bugs.
 
         Project: {plan_summary}
-
+{request_section}
         FILES TO REVIEW (these are the only files you may correct):
         {project_files}
         {reference_section}
@@ -207,7 +219,7 @@ def integrator_prompt(project_files: str, plan_summary: str, reference_context: 
         - Missing exports or public interfaces that dependent files expect to call or import
         - Mismatched names between files (imports vs exports, config keys, shared constants)
         - Wrong file paths, module paths, or resource references
-        - Logic bugs that prevent core features from working end-to-end{_NEW_PROJECT_CHECKS if new_project else ""}
+        - Logic bugs that prevent core features from working end-to-end{_NEW_PROJECT_CHECKS if new_project else ""}{request_check}
 
         SCOPE RULES (critical):
         - Return updates ONLY for files listed under FILES TO REVIEW. Updates for any other
@@ -218,6 +230,25 @@ def integrator_prompt(project_files: str, plan_summary: str, reference_context: 
 
         Each update must be the FULL corrected file.
         If everything integrates correctly, return an empty updates list.
+    """
+
+
+def repair_prompt(problems: str, project_files: str) -> str:
+    return f"""
+        You are the REPAIR agent. An automatic check of the files just written found the problems below. Fix them.
+        {UNTRUSTED_NOTICE}
+
+        PROBLEMS FOUND (file:line: what is wrong):
+        {_repo(problems)}
+
+        THE FILES INVOLVED (these are the only files you may change):
+        {_repo(project_files)}
+
+        RULES:
+        - Fix the cause of each problem and nothing else. Keep every other line exactly as it is.
+        - Never remove a feature, a function or a check to make a problem go away.
+        - Return the FULL corrected content of each file you change, with no <repository_content> tags, and only those files.
+        - If a problem is not a real mistake, leave its file out.
     """
 
 
