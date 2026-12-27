@@ -1,9 +1,9 @@
 # Adra-AI
 
-[![Live](https://img.shields.io/badge/Live-https%3A%2F%2Fadra--ai.vercel.app-blue?style=for-the-badge&logo=vercel)](https://adra-ai.vercel.app)
-[![LangSmith](https://img.shields.io/badge/LangSmith-Tracing%20%26%20Observability-orange?style=for-the-badge&logo=langchain)](https://smith.langchain.com)
-[![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent%20Orchestration-purple?style=for-the-badge)](https://langchain-ai.github.io/langgraph/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com/)
+[![Live](.github/badges/live.svg)](https://adra-ai.vercel.app)
+[![LangSmith](.github/badges/langsmith.svg)](https://smith.langchain.com)
+[![LangGraph](.github/badges/langgraph.svg)](https://langchain-ai.github.io/langgraph/)
+[![FastAPI](.github/badges/fastapi.svg)](https://fastapi.tiangolo.com/)
 
 A multi-agent Codebase Intelligence platform that turns natural-language prompts into working codebases or edits existing repositories. Built with [LangGraph](https://langchain-ai.github.io/langgraph/) and LangChain, it is a web application with live progress and three workflows, each its own graph:
 
