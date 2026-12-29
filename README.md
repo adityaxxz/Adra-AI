@@ -455,7 +455,7 @@ npm run dev
 ### Running Tests
 
 ```bash
-# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~850 tests)
+# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~1,100 tests)
 pip install -r requirements.txt -r requirements-test.txt
 pytest
 

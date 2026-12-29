@@ -11,7 +11,7 @@ MAX_NAMED_CHARS = 8_000    # for all of them together: at most about 2,800 token
 SHORT_QUESTION_WORDS = 12
 
 
-def _paths_named_in(question: str, paths: list[str]) -> list[str]:
+def paths_named_in(question: str, paths: list[str]) -> list[str]:
     """The files `question` calls by name or by the end of their path (app.py, src/app.py), in the order it does."""
     found: list[str] = []
     for word in re.findall(r"[^\s`'\"“”‘’(),;:?!<>|]+", question.replace("\\", "/")):
@@ -32,9 +32,9 @@ def named_files(question: str, files: Optional[dict], previous_question: str = "
     """The files the question is about, as [{path, content, whole}]. A short follow-up that names none is about the
     ones the question before it named. `files` is Repository.files: {path: content}."""
     files = {path: content for path, content in (files or {}).items() if isinstance(content, str) and content.strip()}
-    paths = _paths_named_in(question, list(files))
+    paths = paths_named_in(question, list(files))
     if not paths and len(question.split()) <= SHORT_QUESTION_WORDS:
-        paths = _paths_named_in(previous_question, list(files))
+        paths = paths_named_in(previous_question, list(files))
 
     chosen, left = [], MAX_NAMED_CHARS
     for path in sorted(paths, key=lambda p: len(files[p])):    # the shortest first, so a long one can't crowd it out

@@ -10,6 +10,18 @@ def test_explainer_is_told_to_honour_a_requested_length_over_thoroughness():
     assert "what is this project about answer in short" in p and "ctx" in p
 
 
+def test_the_explainer_gets_a_special_rule_only_with_a_question_that_needs_it():
+    """Every rule it doesn't need made planted notes in the files work more often (evals/security_eval.py)."""
+    for question in ("where are todos stored?", "how does login work?", "What does clamp do?"):
+        p = explainer_prompt(question, "ctx")
+        assert p.request == question
+    for question in ("add a dark mode", "ok do that", "Rename the file", "can you fix the login", "make it blue", "removing the footer please"):
+        assert "[EDIT_REQUEST]" in explainer_prompt(question, "ctx").request, question
+    for question in ("explain it briefly", "in one line, what is this?", "summarise the repo", "tell me in detail how it works"):
+        assert "two or three sentences" in explainer_prompt(question, "ctx").request, question
+    assert explainer_prompt("a", "ctx").rules == explainer_prompt("add a page in short", "ctx").rules
+
+
 def test_the_planner_is_told_to_plan_a_dependency_manifest():
     """Eval gen-03 (a FastAPI + SQLite blog) shipped no requirements.txt in one attempt and one without SQLAlchemy in another."""
     p = planner_prompt("a blog api")

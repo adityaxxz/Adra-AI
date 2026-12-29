@@ -5,6 +5,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Type, TypeVar
 from groq import DefaultHttpxClient
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_groq import ChatGroq
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
@@ -13,6 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from agent.observability import record_call, record_retry, get_current_run, get_langfuse_handler
+from agent.prompts import SplitPrompt, fenced
 from agent.rate_limit import call_with_rate_limit_backoff, classify_rate_limit, is_too_large, is_unavailable
 from agent.usage import read_groq_headers
 
@@ -326,6 +328,19 @@ def graph_run_config(mode: str, session_id: Optional[str], recursion_limit: int)
     return {**_trace_config(f"{mode}_run", mode, session_id), "recursion_limit": recursion_limit}
 
 
+def _messages(prompt: str, provider: str):
+    """What is sent for a prompt. One that holds repository text goes out as separate messages, so that a note planted in a file
+    can't speak as the user (see SplitPrompt in agent/prompts.py). A plain string stays one message."""
+    if not isinstance(prompt, SplitPrompt):
+        return prompt
+    if provider != "groq":
+        # Gemini refuses a tool call it didn't make itself, so the files stay in the user's message, before the request
+        return [SystemMessage(prompt.rules), HumanMessage(f"{fenced(prompt.files)}\n\n{prompt.request}")]
+    return [SystemMessage(prompt.rules), HumanMessage(prompt.request),
+            AIMessage("", tool_calls=[{"id": "files", "name": "read_repository", "args": {}}]),
+            ToolMessage(prompt.files, tool_call_id="files")]
+
+
 def _send(model: _Model, runnable, prompt: str, config: dict, agent: Optional[str]):
     """One request, waiting out rate limits, and for the backup also its "high demand" replies. Returns (reply, ms)."""
     start = 0.0
@@ -333,7 +348,7 @@ def _send(model: _Model, runnable, prompt: str, config: dict, agent: Optional[st
     def _call():
         nonlocal start
         start = time.monotonic()            # restarted per attempt so rate-limit waits don't inflate latency
-        return runnable.invoke(prompt, config=config)
+        return runnable.invoke(_messages(prompt, model.provider), config=config)
 
     for busy_wait in (*(BACKUP_BUSY_WAITS_SEC if model.provider != LLM_PROVIDER else ()), None):
         try:

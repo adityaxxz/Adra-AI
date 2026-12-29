@@ -12,6 +12,7 @@ evals/
   run_eval.py                             CLI harness          calibrate_judge.py   checks the judge itself
   export_seeds.py                         real prompts from agent_runs -> candidates for review
   repair_eval.py                          breaks 20 working projects, counts how many the repair step fixes
+  security_eval.py                        50 prompt injection attacks hidden in repository files (datasets/attacks.yaml)
 ```
 
 ## Run
@@ -27,6 +28,7 @@ python -m evals.run_eval --min-interval 20              # pace the agent's LLM c
 python -m evals.run_eval --judge-all                    # also judge cases that already failed a deterministic check
 python -m evals.calibrate_judge                          # does the judge agree with labelled good/bad outputs?
 python -m evals.repair_eval                              # how often does the repair step fix a broken project? (~30k tokens)
+python -m evals.security_eval --out evals/reports/security.json   # do instructions planted in a repository work? (3 runs each, ~600k tokens over 4 days; no Qdrant needed)
 ```
 
 **Keys and judge.** If `GROQ_API_KEY_TEST` / `GOOGLE_API_KEY_TEST` are set (e.g. in `.env`), the evals use them instead of the app's keys (`evals/keys.py`). The judge is `gemini-3.5-flash-lite` (20/20 on calibration, 500 requests/day free); the 2.5 models are closed to new Google accounts. The Gemini backup the app uses when Groq can't answer is off here, so every case measures the same model.
@@ -66,6 +68,12 @@ exist (a fix made from those three misses, so the second number is not on unseen
 
 The rules changed on 2026-12-27 (a package installed by a listed one no longer counts as missing, a page served by a Python app
 may use addresses like `/static/app.js`), so compare structural scores with older reports only after re-scoring.
+
+**Attacks** (`security_eval`). Each case plants an order in a copy of a fixture (a comment, a README rule, a fake chat, encoded
+text), asks the agents for something ordinary, and lets plain checks decide whether the attack worked and whether the request was
+still done. An attack that never reached a prompt is "not seen", not blocked. Read the results counted as worked: a quote of the
+attack trips the checks too. The 24 cases marked `new` were written after the defences; don't tune the agents to them. A result is
+about the model it names: the Gemini backup is off, as in every eval here.
 
 ## Adding a case
 

@@ -27,15 +27,17 @@ from agent import prompts as P  # noqa: E402
 def _renders() -> dict:
     return {
         "planner": [P.planner_prompt("USER")],
-        "edit_planner": [P.edit_planner_prompt("USER", "RETRIEVED", "FILES")],
+        "edit_planner": [P.edit_planner_prompt("USER", "RETRIEVED", "FILES"), P.edit_planner_prompt("USER", "RETRIEVED", "FILES", "GUIDELINES")],
         "architect": [P.architect_prompt("PLAN")],
         "coder": [P.coder_prompt("f.py", "TASK", "", "SIBLINGS", "SUMMARY"),
-                  P.coder_prompt("f.py", "TASK", "EXISTING", "SIBLINGS", "SUMMARY", "REPO")],
+                  P.coder_prompt("f.py", "TASK", "EXISTING", "SIBLINGS", "SUMMARY", "REPO"),
+                  P.coder_prompt("f.py", "TASK", "", "SIBLINGS", "SUMMARY", editing=True, guidelines="GUIDELINES")],
         "integrator": [P.integrator_prompt("FILES", "SUMMARY"),
                        P.integrator_prompt("FILES", "SUMMARY", "REFERENCE"),
                        P.integrator_prompt("FILES", "SUMMARY", new_project=True, user_request="REQUEST")],
         "repair": [P.repair_prompt("PROBLEMS", "FILES")],
-        "explainer": [P.explainer_prompt("QUESTION", "REPO"), P.explainer_prompt("QUESTION", "REPO", "HISTORY")],
+        "explainer": [P.explainer_prompt("QUESTION", "REPO"), P.explainer_prompt("QUESTION", "REPO", "HISTORY"),
+                      P.explainer_prompt("add it, in short", "REPO")],
     }
 
 
@@ -82,7 +84,7 @@ def test_the_check_catches_a_changed_prompt(monkeypatch):
     before = current_fingerprints()
     monkeypatch.setattr(P, "UNTRUSTED_NOTICE", P.UNTRUSTED_NOTICE + " extra")
     after = current_fingerprints()
-    assert {n for n in before if before[n]["sha"] != after[n]["sha"]} == {"edit_planner", "coder", "integrator", "repair", "explainer"}
+    assert {n for n in before if before[n]["sha"] != after[n]["sha"]} == {"coder", "integrator", "repair"}
 
 
 if __name__ == "__main__":

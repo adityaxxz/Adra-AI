@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 import sys
 import os
+import re
 
 # Add the parent directory to the path so we can import the agent modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -13,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agent.graph import RunRefused, project_generation_agent, repository_editing_agent, question_answering_agent
 from agent.repository.service import RepositoryRefused, index_repository
 from backend.websocket_manager import ProgressReporter, manager
-from agent.guardrails import describe_redactions
+from agent.guardrails import describe_redactions, unasked_additions
 from agent.repository.vector_store import set_active_collection
 from agent.llm_client import graph_run_config
 from agent.observability import start_run, get_current_run, record_agent_run
@@ -36,6 +37,8 @@ _INTERNAL_STATE_KEYS = {
     "task_plan",
     "coder_state",
     "retrieved_context",
+    "retrieved_files",
+    "guidelines",
     "history",
     "previous_question",
     "problems",
@@ -132,18 +135,29 @@ def _problems_note(problems: list, shown: int = 5) -> str:
 
 
 def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, redacted: Optional[list] = None, unchecked: bool = False,
-                     problems: Optional[list] = None) -> str:
+                     problems: Optional[list] = None, unasked: Optional[list] = None, guidelines: Optional[list] = None,
+                     about_notes: bool = False) -> str:
     """The reply shown for an editing run: what changed, the planner's one-line summary
     (which also carries anything it couldn't do), files it declined to touch, and secrets it replaced."""
     parts = [f"✅ Done! Edited {len(edited)} file(s): {', '.join(edited)}" if edited else "No files were changed."]
     if plan_summary:
         parts.append(plan_summary)
+    if not edited and about_notes:
+        parts.append("If you meant the comments in your code: I don't read those unless you ask, because anyone could have written them. "
+                     "Say \"code comments\" or \"TODO comments\" in your request, and name the file.")
+    if unasked and edited:
+        # First, because it is what to look at before accepting: a note in the repository may have caused it
+        parts.append("⚠️ Check before you accept. This edit also does things your request didn't mention:\n" + "\n".join(f"- {u}" for u in unasked[:8]))
     if skipped:
         parts.append(f"Skipped (binary or too large to edit safely): {', '.join(skipped)}")
     if redacted:
         parts.append(describe_redactions(redacted))
     if unchecked and edited:
         parts.append(UNCHECKED)
+    if guidelines and edited:
+        names = " and ".join(guidelines[:2])
+        parts.append(f"This project has guidelines in {names}. I don't follow them on my own, because anyone could have written them. "
+                     f"To use them, add \"follow {names}\" to your request.")
     if problems and edited:
         parts.append(_problems_note(problems))
     return "\n\n".join(parts)
@@ -345,6 +359,8 @@ class BackgroundTaskManager:
             summary = _editing_message(
                 edited_file_names, getattr(task_plan, "edit_summary", None), result.get("skipped_files") or [],
                 result.get("redacted_secrets") or [], bool(result.get("unchecked")), result.get("problems_left") or [],
+                unasked_additions(user_prompt, edited_files, original_files), result.get("guidelines_not_followed") or [],
+                bool(re.search(r"\bcomments?\b|\b(?:TODO|FIXME)s?\b", user_prompt)),
             )
             await reporter.complete({
                 "edited_files": edited_files,

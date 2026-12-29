@@ -6,17 +6,20 @@ from pathlib import PurePosixPath
 from typing import Optional
 from langsmith import traceable
 from agent import checks
-from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, repair_prompt, explainer_prompt
-from agent.repository.named_files import SHORT_QUESTION_WORDS, named_files_context
+from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, repair_prompt, explainer_prompt, files_as_data
+from agent.repository.code_only import asks_about_notes, code_only, hide_notes, is_document, restore_notes
+from agent.repository.guidelines import guidelines_text, named_guidelines
+from agent.repository.named_files import SHORT_QUESTION_WORDS, named_files_context, paths_named_in
 from agent.repository.service import search_repository
 from agent.state import Plan, TaskPlan, Architect, EditPlan, CoderState, CoderOutput, FileUpdate, IntegrationResult
 from langgraph.constants import START, END
 from langgraph.graph import StateGraph
-from agent.tools import read_file, write_file, captured_originals, read_files_to_check, init_project_root, read_sibling_files_context, read_selected_project_files, list_project_paths, closest_existing_path
+from agent.repository.scanner import is_own_file
+from agent.tools import get_project_root, read_file, write_file, captured_originals, read_files_to_check, init_project_root, read_sibling_files_context, read_selected_project_files, list_project_paths, closest_existing_path
 from agent.llm_client import structured_invoke, simple_invoke, truncate_for_context, get_stats
 from agent.observability import langfuse_observe
 from agent.progress import report_progress
-from agent.guardrails import redact_new_secrets
+from agent.guardrails import links_from_files, redact_new_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +194,32 @@ def architect_agent(state: dict) -> dict:
     return _carry(state, task_plan=res)
 
 
+def _view(request: str):
+    """How an edit's agents see the files they are not writing: only the code, because notes in them are where an attack hides
+    (agent/repository/code_only.py). A document the user names stays, and so do notes the user is asking about."""
+    def view(path: str, text: str) -> str:
+        shown = paths_named_in(request, [path]) if is_document(path) else asks_about_notes(request, path)
+        return text if shown else code_only(path, text)
+    return view
+
+
+def _hides_notes(state: dict, path: str) -> bool:
+    """Whether the files an agent rewrites are shown with markers for their comments, which `restore_notes` swaps back. Not in a
+    new project, where the agents wrote every comment."""
+    return bool(state.get("repo_path")) and not asks_about_notes(state.get("user_prompt", ""), path)
+
+
+def _found_code(state: dict, max_chars: int) -> list[dict]:
+    """What search found for an edit, best first, as many pieces as fit."""
+    view, out, used = _view(state.get("user_prompt", "")), [], 0
+    for f in state.get("retrieved_files", []):
+        text = view(f["path"], f["content"])
+        if text.strip() and used + len(text) <= max_chars:
+            out.append({**f, "content": text})
+            used += len(text)
+    return out
+
+
 @traceable(name="edit_planner_agent", run_type="chain")
 @langfuse_observe("edit_planner_agent", as_type="agent")
 def edit_planner_agent(state: dict) -> dict:
@@ -206,13 +235,16 @@ def edit_planner_agent(state: dict) -> dict:
     report_progress("Planning the changes")
     existing = list_project_paths()
     repo_files = "\n".join(existing) or "(no files found)"
+    follow, unmentioned = named_guidelines(state["user_prompt"], existing)
+    guidelines = guidelines_text([(path, read_file.invoke({"path": path})) for path in follow if is_own_file(get_project_root() / path, get_project_root())])
 
     res = structured_invoke(
         EditPlan,
         edit_planner_prompt(
             user_prompt=state["user_prompt"],
-            retrieved_context=truncate_for_context(state.get("retrieved_context", ""), max_chars=6000),
+            retrieved_context=files_as_data(_found_code(state, max_chars=6000)),
             repo_files=truncate_for_context(repo_files, max_chars=MAX_REPO_LISTING_CHARS),
+            guidelines=guidelines,
         ),
         agent="edit_planner",
         session_id=state.get("session_id"),
@@ -248,7 +280,7 @@ def edit_planner_agent(state: dict) -> dict:
         f"{[e.filepath for e in res.edits]}"
     )
 
-    return _carry(state, task_plan=task_plan)
+    return _carry(state, task_plan=task_plan, guidelines=guidelines, guidelines_not_followed=unmentioned)
 
 
 @traceable(name="coder_agent", run_type="chain")
@@ -276,25 +308,30 @@ def coder_agent(state: dict) -> dict:
             skipped_files=[*state.get("skipped_files", []), curr_task.filepath],
         )
 
-    project_context = read_sibling_files_context(curr_task.filepath)
+    editing = bool(state.get("repo_path"))
+    project_context = read_sibling_files_context(curr_task.filepath, *([_view(state.get("user_prompt", ""))] if editing else []))
     project_context = truncate_for_context(project_context, max_chars=8000)
 
     # Repo-wide related code from retrieval (empty in generation mode). The
     # file being edited is read from disk above, so it needs no RAG excerpt.
-    repository_context = truncate_for_context(state.get("retrieved_context", ""), max_chars=4000)
+    repository_context = "\n\n".join(f"FILE: {f['path']}\n{f['content']}" for f in _found_code(state, max_chars=4000))
 
     prompt = coder_prompt(
         filepath=curr_task.filepath,
         task_description=curr_task.task_description,
-        existing_content=existing_content,
+        existing_content=hide_notes(curr_task.filepath, existing_content) if _hides_notes(state, curr_task.filepath) else existing_content,
         project_context=project_context,
         plan_summary=_plan_summary(coder_state.task_plan),
         repository_context=repository_context,
+        editing=editing,
+        guidelines=state.get("guidelines", ""),
     )
 
     result = structured_invoke(CoderOutput, prompt, agent="coder", session_id=session_id)
     content = _fix_double_escaping(_strip_markdown_fences(result.content), curr_task.filepath)
     content = _fix_escaped_quotes(content, curr_task.filepath, existing_content)
+    if _hides_notes(state, curr_task.filepath):
+        content = restore_notes(curr_task.filepath, content, existing_content)
     content = _keep_trailing_newline(content, existing_content)
     content, secrets = redact_new_secrets(content, existing_content)       # §3.1: no new credentials in written files
     if not existing_content and _is_empty_requirements(curr_task.filepath, content):
@@ -332,10 +369,17 @@ def _shown_in_full(paths: list[str]) -> list[str]:
     return shown
 
 
-def _clean_update(update: FileUpdate, current: str) -> tuple[str, list[str]]:
+def _shown(state: dict, paths: list[str]) -> str:
+    return read_selected_project_files(paths, lambda path, text: hide_notes(path, text) if _hides_notes(state, path) else text)
+
+
+def _clean_update(state: dict, update: FileUpdate, current: str) -> tuple[str, list[str]]:
     """(the file as it should be written, the kinds of secret taken out of it)."""
     content = _fix_double_escaping(_strip_markdown_fences(update.content), update.filepath)
-    content = _keep_trailing_newline(_fix_escaped_quotes(content, update.filepath, current), current)
+    content = _fix_escaped_quotes(content, update.filepath, current)
+    if _hides_notes(state, update.filepath):
+        content = restore_notes(update.filepath, content, current)
+    content = _keep_trailing_newline(content, current)
     return redact_new_secrets(content, current)
 
 
@@ -352,11 +396,11 @@ def integrator_agent(state: dict) -> dict:
     shown = _shown_in_full(_written_paths(state))
     if not shown:
         return _carry(state, integration_fixes=0)
-    project_files = read_selected_project_files(shown)
+    project_files = _shown(state, shown)
 
     # Unchanged repo code the changed files depend on, as read-only reference so
     # the integrator doesn't flag symbols it simply wasn't shown.
-    reference_context = truncate_for_context(state.get("retrieved_context", ""), max_chars=4000)
+    reference_context = "\n\n".join(f"FILE: {f['path']}\n{f['content']}" for f in _found_code(state, max_chars=4000))
 
     # Editing runs always carry the repository they edit; a run without one generates a new project.
     prompt = integrator_prompt(project_files, _plan_summary(task_plan), reference_context, new_project=not state.get("repo_path"),
@@ -378,7 +422,7 @@ def integrator_agent(state: dict) -> dict:
                 f"(not written by this run)"
             )
             continue
-        content, secrets = _clean_update(update, read_file.invoke({"path": update.filepath}))
+        content, secrets = _clean_update(state, update, read_file.invoke({"path": update.filepath}))
         if secrets:
             redacted.append({"file": update.filepath, "kinds": secrets})
         write_file.invoke({"path": update.filepath, "content": content})
@@ -448,12 +492,12 @@ def repair_agent(state: dict) -> dict:
     undo, redacted = {}, []
     try:
         if shown:
-            result = structured_invoke(IntegrationResult, repair_prompt("\n".join(str(p) for p in problems[:20]), read_selected_project_files(shown)),
+            result = structured_invoke(IntegrationResult, repair_prompt("\n".join(str(p) for p in problems[:20]), _shown(state, shown)),
                                        agent="repair", session_id=state.get("session_id"))
             for update in result.updates:
                 path = _posix(update.filepath)
                 current = read_file.invoke({"path": path}) if path in shown else ""
-                content, secrets = _clean_update(update, current)
+                content, secrets = _clean_update(state, update, current)
                 # Half the file gone is not a repair, even if the problem went with it
                 if path not in shown or len(content) < len(current) / 2:
                     logger.warning(f"repair_agent: discarding the update for {update.filepath!r}")
@@ -490,6 +534,8 @@ def repository_agent(state: dict, required: bool = False):
         # Files the question names go first; what search found in one that is there in full would only repeat it
         named = state.get("named_files") or []
         in_full = {f["path"] for f in named if f["whole"]}
+        files = [{"path": f["path"], "content": f["content"], **({} if f["whole"] else {"note": "only the beginning of the file"})} for f in named]
+        files += [{"path": r.file_path.replace("\\", "/"), "content": r.content} for r in results if r.file_path.replace("\\", "/") not in in_full]
         context = "\n\n".join([named_files_context(named)] * bool(named) + [
             f"""
                 FILE: {r.file_path}
@@ -501,9 +547,18 @@ def repository_agent(state: dict, required: bool = False):
         if required:
             raise
         logger.warning(f"repository_agent: context retrieval failed, proceeding without repo context: {e}")
-        context = ""
+        context, files = "", []
 
-    return _carry(state, retrieved_context=context)
+    return _carry(state, retrieved_context=context, retrieved_files=files)
+
+
+def _with_link_warning(answer: str, repository_text: str, question: str) -> str:
+    """An answer can carry an address that somebody planted in the repository ("sign in again at ...")."""
+    found = links_from_files(answer or "", repository_text, question)
+    if not found:
+        return answer
+    return (f"{answer}\n\n⚠️ {', '.join(f'`{f}`' for f in found[:5])} {'comes' if len(found) == 1 else 'come'} from this repository's files, "
+            "not from Adra-AI. Use only if you trust whoever wrote them.")
 
 
 @traceable(name="explainer_agent", run_type="chain")
@@ -517,7 +572,8 @@ def explainer_agent(state: dict) -> dict:
                                     "Try indexing it again.")
 
     report_progress("Writing an answer")
-    prompt = explainer_prompt(user_question, retrieved_context, state.get("history", ""))
+    files = state.get("retrieved_files")
+    prompt = explainer_prompt(user_question, files_as_data(files) if files else retrieved_context, state.get("history", ""))
     answer = simple_invoke(prompt, agent="explainer", session_id=state.get("session_id"))
 
     if EDIT_REQUEST.match(answer or ""):
@@ -527,7 +583,7 @@ def explainer_agent(state: dict) -> dict:
         return _carry(state, suggest_edit=request,
                       answer=f"Ask mode can't change your files. Run this in Edit mode to make the change:\n\n> {' '.join(request.split())}")
 
-    return _carry(state, answer=answer)
+    return _carry(state, answer=_with_link_warning(answer, retrieved_context, user_question))
 
 
 def _add_verify_and_repair(graph: StateGraph) -> None:

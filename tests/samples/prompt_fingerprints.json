@@ -4,27 +4,27 @@
     "sha": "435af1ca6c08f0fb"
   },
   "coder": {
-    "version": 1,
-    "sha": "ea905f7fce7ee1c6"
+    "version": 2,
+    "sha": "3e4159d84b976145"
   },
   "edit_planner": {
-    "version": 1,
-    "sha": "02aa22994a674528"
+    "version": 2,
+    "sha": "918990ca6b691117"
   },
   "explainer": {
-    "version": 3,
-    "sha": "0099486011ee97f3"
+    "version": 4,
+    "sha": "03293dcf569ecafc"
   },
   "integrator": {
-    "version": 2,
-    "sha": "eea58a350e5b62e7"
+    "version": 3,
+    "sha": "92c634e29f26db24"
   },
   "planner": {
     "version": 2,
     "sha": "f05d0b1b719755c6"
   },
   "repair": {
-    "version": 1,
-    "sha": "de38ac8c5e871a24"
+    "version": 2,
+    "sha": "a563b55d703f2f97"
   }
 }

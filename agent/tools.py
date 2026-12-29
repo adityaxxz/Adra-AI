@@ -3,7 +3,7 @@ import difflib
 import logging
 import pathlib
 import subprocess
-from typing import Tuple, Optional
+from typing import Callable, Tuple, Optional
 
 from langchain_core.tools import tool
 
@@ -232,8 +232,8 @@ def read_files_to_check(changed: list[str]) -> tuple[dict[str, str], bool]:
     return files, complete
 
 
-def read_sibling_files_context(exclude_path: str) -> str:
-    """Return contents of all other project files for cross-file integration."""
+def read_sibling_files_context(exclude_path: str, view: Callable[[str, str], str] = lambda path, text: text) -> str:
+    """Return contents of all other project files for cross-file integration, each as `view(path, text)` shows it."""
     exclude = exclude_path.replace("\\", "/")
     parts: list[str] = []
     for rel_path in list_project_paths():
@@ -241,7 +241,7 @@ def read_sibling_files_context(exclude_path: str) -> str:
             continue
         try:
             content = read_file.invoke({"path": rel_path})
-            if content.strip() and not content.startswith("[Binary file skipped"):
+            if not content.startswith("[Binary file skipped") and (content := view(rel_path, content)).strip():
                 parts.append(f"=== {rel_path} ===\n{content}")
         except Exception as e:
             logger.warning(f"read_sibling_files_context: skipping unreadable file {rel_path!r}: {e}")
@@ -249,8 +249,8 @@ def read_sibling_files_context(exclude_path: str) -> str:
     return "\n\n".join(parts) if parts else "(no other project files yet)"
 
 
-def read_selected_project_files(paths: list[str]) -> str:
-    """Return contents of only the given project files, in the order given."""
+def read_selected_project_files(paths: list[str], view: Callable[[str, str], str] = lambda path, text: text) -> str:
+    """Return contents of only the given project files, in the order given, each as `view(path, text)` shows it."""
     parts: list[str] = []
     for rel_path in paths:
         try:
@@ -259,5 +259,5 @@ def read_selected_project_files(paths: list[str]) -> str:
             logger.warning(f"read_selected_project_files: skipping unreadable file {rel_path!r}: {e}")
             continue
         if content.strip() and not content.startswith("[Binary file skipped"):
-            parts.append(f"=== {rel_path} ===\n{content}")
+            parts.append(f"=== {rel_path} ===\n{view(rel_path, content)}")
     return "\n\n".join(parts) if parts else "(no files to review)"
