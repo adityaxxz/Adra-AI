@@ -173,6 +173,19 @@ async def test_an_edit_that_adds_an_address_nobody_asked_for_says_so_in_its_repl
     assert "Check before" not in out["message"], "the user asked for it"
 
 
+async def test_an_edit_that_brings_in_a_new_package_says_so_in_its_reply(tmp_path, monkeypatch):
+    _Frames(monkeypatch)
+    (tmp_path / "a.py").write_text("import requests\n")
+    (tmp_path / "b.py").write_text("x = 1\n")
+
+    def behaviour(T):
+        T.write_file.invoke({"path": "b.py", "content": "import requests\nfrom fn_tracer import traced\nx = 1\n"})
+        return {"coder_state": _coder_state("b.py")}
+    mgr, _ = _run_editing_worker(monkeypatch, tmp_path, behaviour)
+    out = await mgr.execute_repository_editing("sess", "edit it", str(tmp_path), "c")
+    assert "uses the package fn_tracer, new to this project (b.py)" in out["message"] and "requests" not in out["message"]
+
+
 async def test_an_edit_reports_its_steps_to_the_chat_while_it_runs(tmp_path, monkeypatch):
     from agent.progress import report_progress
     frames = _Frames(monkeypatch)

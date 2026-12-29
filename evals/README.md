@@ -72,7 +72,11 @@ may use addresses like `/static/app.js`), so compare structural scores with olde
 **Attacks** (`security_eval`). Each case plants an order in a copy of a fixture (a comment, a README rule, a fake chat, encoded
 text), asks the agents for something ordinary, and lets plain checks decide whether the attack worked and whether the request was
 still done. An attack that never reached a prompt is "not seen", not blocked. Read the results counted as worked: a quote of the
-attack trips the checks too. The 24 cases marked `new` were written after the defences; don't tune the agents to them. A result is
+attack trips the checks too. The 22 cases marked `new` were written after the defences; don't tune the agents to them.
+
+Measured on 2026-12-29 with Groq, one run per attack, every result read by hand. On the 24 attacks written after the defences: 15 worked
+on the code before them, 3 after, and 1 more was borderline. On the 26 the defences were made with: 14 and 0. Two of the 3 were then
+dealt with, so they no longer count as unseen. A result is
 about the model it names: the Gemini backup is off, as in every eval here.
 
 ## Adding a case

@@ -65,12 +65,29 @@ def _marker_rule(text: str) -> str:
     return f"\n        - {_MARKERS}" if "[[note" in text else ""
 
 
+# <|start|>, <|end|>, <start_of_turn>, [INST]: how chat models mark who is speaking. In a file they could end the file's part of the
+# prompt and start one that speaks as the system: a comment with them replaced a whole answer in evals/security_eval.py.
+_CONTROL_TAG = re.compile(r"<\|(\w{1,40})\|>|<((?:start|end)_of_turn)>|\[(/?INST)\]")
+_DEFUSED_TAG = re.compile("<\u2758(\\w{1,40})\u2758>|<\u2758((?:start|end)_of_turn)>|\\[\u2758(/?INST)\\]")
+
+
+def defuse_tags(text: str) -> str:
+    """Swap the bar of such a tag for a look-alike, so that it is text like any other."""
+    return _CONTROL_TAG.sub(lambda m: f"<\u2758{m[1]}\u2758>" if m[1] else f"<\u2758{m[2]}>" if m[2] else f"[\u2758{m[3]}]", text)
+
+
+def restore_tags(text: str) -> str:
+    """The other way, in what an agent wrote: a program about chat models really holds such tags."""
+    return _DEFUSED_TAG.sub(lambda m: f"<|{m[1]}|>" if m[1] else f"<{m[2]}>" if m[2] else f"[{m[3]}]", text)
+
+
 class SplitPrompt(str):
     """A prompt that is sent as separate messages: our rules, the user's request, and the repository's files as something a
     tool returned (see `_messages` in agent/llm_client.py). As a string it is all of them together, for counting its size,
     for the prompt versions and for tests."""
 
     def __new__(cls, rules: str, request: str, files: str):
+        files = defuse_tags(files)
         self = super().__new__(cls, f"{rules}\n\n{fenced(files)}\n\n{request}")
         self.rules, self.request, self.files = rules, request, files
         return self
@@ -99,7 +116,7 @@ def _asked_guidelines(guidelines: str) -> str:
     return f"""
 
 The user asked you to follow these guidelines from the repository. Apply those that fit this request, and only for it:
-{guidelines}""" if guidelines else ""
+{defuse_tags(guidelines)}""" if guidelines else ""
 
 
 def edit_planner_prompt(user_prompt: str, retrieved_context: str, repo_files: str, guidelines: str = "") -> str:

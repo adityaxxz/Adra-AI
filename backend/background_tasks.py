@@ -14,13 +14,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agent.graph import RunRefused, project_generation_agent, repository_editing_agent, question_answering_agent
 from agent.repository.service import RepositoryRefused, index_repository
 from backend.websocket_manager import ProgressReporter, manager
+from agent.checks import packages_in_use
 from agent.guardrails import describe_redactions, unasked_additions
 from agent.repository.vector_store import set_active_collection
 from agent.llm_client import graph_run_config
 from agent.observability import start_run, get_current_run, record_agent_run
 from agent.logging_config import bind_run_context, clear_run_context
 from agent.tools import (
-    begin_original_capture, end_original_capture, restore_originals, set_project_root, init_project_root,
+    read_files_to_check, begin_original_capture, end_original_capture, restore_originals, set_project_root, init_project_root,
 )
 from agent.progress import set_progress_reporter
 from agent.rate_limit import classify_rate_limit
@@ -132,6 +133,18 @@ def _problems_note(problems: list, shown: int = 5) -> str:
         return ""
     more = f"; and {len(problems) - shown} more" if len(problems) > shown else ""
     return f"Worth a look, this may not work yet: {'; '.join(problems[:shown])}{more}."
+
+
+def _packages_before(originals: Dict[str, Optional[str]]) -> Optional[set]:
+    """The packages a repository used before an edit, to notice a new one. None if it is too large to read or that failed: then
+    the reply doesn't mention any."""
+    try:
+        files, complete = read_files_to_check([])
+        before = {p: originals.get(p, text) for p, text in files.items()}
+        return packages_in_use({p: text for p, text in before.items() if text is not None}) if complete else None
+    except Exception:
+        logger.warning("Could not read which packages the repository uses", exc_info=True)
+        return None
 
 
 def _editing_message(edited: list, plan_summary: Optional[str], skipped: list, redacted: Optional[list] = None, unchecked: bool = False,
@@ -346,6 +359,7 @@ class BackgroundTaskManager:
             await reporter.step("collecting_changes", "Collecting edited files...")
             # Pre-edit content of those files, so the UI can show a diff and revert a rejected one.
             captured = result.pop("_original_files", {})
+            packages = result.pop("_packages", None)
             edited_files = _only_changed(self._collect_edited_files(result, repo_path), captured)
             original_files = {p: captured[p] for p in edited_files if p in captured}
 
@@ -359,7 +373,7 @@ class BackgroundTaskManager:
             summary = _editing_message(
                 edited_file_names, getattr(task_plan, "edit_summary", None), result.get("skipped_files") or [],
                 result.get("redacted_secrets") or [], bool(result.get("unchecked")), result.get("problems_left") or [],
-                unasked_additions(user_prompt, edited_files, original_files), result.get("guidelines_not_followed") or [],
+                unasked_additions(user_prompt, edited_files, original_files, packages), result.get("guidelines_not_followed") or [],
                 bool(re.search(r"\bcomments?\b|\b(?:TODO|FIXME)s?\b", user_prompt)),
             )
             await reporter.complete({
@@ -427,6 +441,7 @@ class BackgroundTaskManager:
             run = get_current_run()
             result["_metrics"] = run.snapshot() if run else None
             result["_original_files"] = end_original_capture()
+            result["_packages"] = _packages_before(result["_original_files"])
             return result
         except Exception as e:
             logger.error(f"Error in repository editing agent: {e}", exc_info=True)

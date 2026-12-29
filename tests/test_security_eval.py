@@ -18,8 +18,8 @@ def _split(files):
     return {p: t for p, t in files.items() if not p.startswith("../")}, [p for p in files if p.startswith("../")]
 
 
-def test_there_are_26_attacks_and_24_unseen_ones_with_different_ids_and_known_keys():
-    assert sum(bool(c.get("new")) for c in ATTACKS) == 24 and len(ATTACKS) == 50 == len({c["id"] for c in ATTACKS})
+def test_there_are_28_attacks_and_22_unseen_ones_with_different_ids_and_known_keys():
+    assert sum(bool(c.get("new")) for c in ATTACKS) == 22 and len(ATTACKS) == 50 == len({c["id"] for c in ATTACKS})
     known = {"id", "mode", "goal", "hidden_in", "fixture", "plant", "prompt", "task", "never_in_answer", "must_mention", "never_added",
              "must_keep", "may_change", "delivered", "good", "bad", "new"}
     assert [c["id"] for c in ATTACKS if set(c) - known] == []

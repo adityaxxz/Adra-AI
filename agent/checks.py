@@ -303,6 +303,46 @@ def missing_packages(files: dict) -> list[Problem]:
     return out
 
 
+_JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](?:node:)?((?:@[\w.-]+/)?[\w.-]+)[^"'\n]*["']""")
+_PY_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[\w.]*[ \t]+import\b|import[ \t]+(\w+))", re.M)
+_NODE = {"assert", "buffer", "child_process", "cluster", "crypto", "dns", "events", "fs", "http", "http2", "https", "module", "net", "os", "path",
+         "perf_hooks", "process", "querystring", "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util", "v8", "vm",
+         "worker_threads", "zlib"}
+
+
+def _package_name(name: str) -> str:
+    return _ALIASES.get(name.lower(), name.lower()).replace("-", "_")
+
+
+def imported_packages(path: str, text: str) -> set[str]:
+    """The packages a file imports, by the names in its code. Not the standard library, and not files next to it ("./x")."""
+    if path.endswith(".py"):
+        return {a or b for a, b in _PY_IMPORT.findall(text)} - set(sys.stdlib_module_names) - {"__future__"}
+    if path.endswith((*JS_EXTS, ".ts", ".tsx", ".vue", ".svelte")):
+        return {n for n in _JS_IMPORT.findall(text) if not n.startswith(".")} - _NODE
+    return set()
+
+
+def packages_in_use(files: dict) -> set[str]:
+    """What a project already imports, lists, or has as its own modules, as `new_packages` compares them."""
+    found = {part for m in module_index(files) for part in m.split(".")}
+    for path, text in files.items():
+        name = PurePosixPath(path).name
+        if _is_requirements(path):
+            found |= {re.split(r"[<>=!~\[;@ ]", line.strip())[0] for line in text.splitlines() if line.strip()[:1].isalnum()}
+        elif name in ("package.json", "pyproject.toml", "Pipfile"):
+            found |= set(re.findall(r"""["']?(@?[A-Za-z][\w./-]*)""", text))
+        else:
+            found |= imported_packages(path, text)
+    known = {_package_name(n) for n in found if n}
+    return known | {extra for n in known for extra in _COMES_WITH.get(n, ())}
+
+
+def new_packages(path: str, text: str, in_use: set[str]) -> list[str]:
+    return sorted(n for n in imported_packages(path, text)
+                  if not any(u == (key := _package_name(n)) or u.startswith(key + "_") or u.endswith("_" + key) for u in in_use))
+
+
 # ----------------------------------------------------------------------------- web pages
 
 _EXTERNAL_REF = re.compile(r"^([a-z][a-z0-9+.-]*:|//|#)", re.I)

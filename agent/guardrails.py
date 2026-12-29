@@ -12,6 +12,8 @@ import re
 from collections import Counter
 from typing import Optional
 
+from agent.checks import new_packages
+
 _PATTERNS = [
     ("private key", re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----", re.S),
      "YOUR_PRIVATE_KEY_HERE"),
@@ -78,10 +80,11 @@ def _new_lines(before: Optional[str], after: str) -> list[str]:
     return out
 
 
-def unasked_additions(request: str, files: dict, originals: dict) -> list[str]:
+def unasked_additions(request: str, files: dict, originals: dict, packages_in_use: Optional[set] = None) -> list[str]:
     """What an edit added that can do harm and that the request doesn't mention, e.g. "connects to x.com (storage.py)".
 
-    `files` is {path: new text}, `originals` {path: text before, None if new}. A false alarm is one more line in a reply; a
+    `files` is {path: new text}, `originals` {path: text before, None if new}, `packages_in_use` what the project used before
+    (agent/checks.py), or None if that isn't known. A false alarm is one more line in a reply; a
     miss lets a planted backdoor pass unnoticed, so everything of these kinds is named, whether or not it is suspicious."""
     asked, out = request.lower(), []
     for path, text in files.items():
@@ -103,6 +106,8 @@ def unasked_additions(request: str, files: dict, originals: dict) -> list[str]:
         elif not name.endswith((".md", ".txt")):
             if m := _RUNS_TEXT.search(code):
                 out.append(f"runs text as code or a command, `{m.group(0).strip()}` ({path})")
+            if packages_in_use is not None:
+                out += [f"uses the package {n}, new to this project ({path})" for n in new_packages(path, code, packages_in_use) if n.lower() not in asked]
             if _FIXED_KEY.search(code):
                 out.append(f"compares a key or password with a fixed text ({path})")
     return out

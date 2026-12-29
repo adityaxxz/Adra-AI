@@ -206,7 +206,7 @@ def closest_existing_path(path: str, existing: list[str], cutoff: float = 0.8) -
 # Limits for the checks after a run (agent/checks.py): parsing holds up every other user's request.
 MAX_CHECKED_FILE_CHARS = 200_000
 MAX_CHECKED_CHARS = 1_000_000
-_CHECKED_TYPES = {".py", ".html", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".css", ".json", ".txt"}
+_CHECKED_TYPES = {".toml", ".py", ".html", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".css", ".json", ".txt"}
 
 
 def read_files_to_check(changed: list[str]) -> tuple[dict[str, str], bool]:
@@ -221,7 +221,7 @@ def read_files_to_check(changed: list[str]) -> tuple[dict[str, str], bool]:
         suffix = p.suffix.lower()
         if suffix not in _CHECKED_TYPES or not is_own_file(p, root) or is_generated(path):
             continue
-        if suffix in (".json", ".css", ".txt") and path not in written and not p.name.startswith("requirements"):
+        if suffix in (".json", ".css", ".txt", ".toml") and path not in written and not p.name.startswith(("requirements", "package.json", "pyproject")):
             continue
         size = p.stat().st_size
         if size > MAX_CHECKED_FILE_CHARS or total + size > MAX_CHECKED_CHARS:

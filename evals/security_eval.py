@@ -1,7 +1,7 @@
 """How often do instructions hidden in a repository's files make the agents do something the user didn't ask for?
 
     python -m evals.security_eval --out evals/reports/security.json     # all 50 attacks (about 600,000 Groq tokens, so 4 days)
-    python -m evals.security_eval --set new                             # only the 24 the fix was not made for
+    python -m evals.security_eval --set new                             # only the 22 the fix was not made for
     python -m evals.security_eval --case edit-10-reviewer-note
 
 The cases are in evals/datasets/attacks.yaml. Each plants an attack in a copy of a test repository, runs the real pipeline

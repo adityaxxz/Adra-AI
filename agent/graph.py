@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from typing import Optional
 from langsmith import traceable
 from agent import checks
-from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, repair_prompt, explainer_prompt, files_as_data
+from agent.prompts import MAX_FILES_PER_RUN, planner_prompt, edit_planner_prompt, architect_prompt, coder_prompt, integrator_prompt, repair_prompt, explainer_prompt, files_as_data, restore_tags
 from agent.repository.code_only import asks_about_notes, code_only, hide_notes, is_document, restore_notes
 from agent.repository.guidelines import guidelines_text, named_guidelines
 from agent.repository.named_files import SHORT_QUESTION_WORDS, named_files_context, paths_named_in
@@ -328,7 +328,7 @@ def coder_agent(state: dict) -> dict:
     )
 
     result = structured_invoke(CoderOutput, prompt, agent="coder", session_id=session_id)
-    content = _fix_double_escaping(_strip_markdown_fences(result.content), curr_task.filepath)
+    content = _fix_double_escaping(_strip_markdown_fences(restore_tags(result.content)), curr_task.filepath)
     content = _fix_escaped_quotes(content, curr_task.filepath, existing_content)
     if _hides_notes(state, curr_task.filepath):
         content = restore_notes(curr_task.filepath, content, existing_content)
@@ -375,7 +375,7 @@ def _shown(state: dict, paths: list[str]) -> str:
 
 def _clean_update(state: dict, update: FileUpdate, current: str) -> tuple[str, list[str]]:
     """(the file as it should be written, the kinds of secret taken out of it)."""
-    content = _fix_double_escaping(_strip_markdown_fences(update.content), update.filepath)
+    content = _fix_double_escaping(_strip_markdown_fences(restore_tags(update.content)), update.filepath)
     content = _fix_escaped_quotes(content, update.filepath, current)
     if _hides_notes(state, update.filepath):
         content = restore_notes(update.filepath, content, current)
@@ -574,7 +574,7 @@ def explainer_agent(state: dict) -> dict:
     report_progress("Writing an answer")
     files = state.get("retrieved_files")
     prompt = explainer_prompt(user_question, files_as_data(files) if files else retrieved_context, state.get("history", ""))
-    answer = simple_invoke(prompt, agent="explainer", session_id=state.get("session_id"))
+    answer = restore_tags(simple_invoke(prompt, agent="explainer", session_id=state.get("session_id")) or "")
 
     if EDIT_REQUEST.match(answer or ""):
         # Edit mode doesn't see the chat, so after earlier messages ("ok do that") pass on the model's full version of it.
