@@ -88,7 +88,9 @@ async def test_only_a_working_key_gets_in(world):
         good = f"Bearer {world.keys['u1']}"
         for path in ("/mcp", "/mcp/"):          # neither may redirect: the key would be sent again
             assert (await c.post(**_post(good, path))).status_code == 200
-        for bad in (None, "Bearer ", world.keys["u1"], f"Bearer {login}", good + "x", good[:-1], "Bearer adra_" + "A" * 43, "Bearer adra_'--"):
+        for typed in (world.keys["u1"], good.lower().replace(good[7:].lower(), good[7:])):     # as the Claude app may send it
+            assert (await c.post(**_post(typed))).status_code == 200
+        for bad in (None, "Bearer ", login, f"Bearer {login}", f"Basic {world.keys['u1']}", good + "x", good[:-1], "Bearer adra_" + "A" * 43, "Bearer adra_'--"):
             refused = await c.post(**_post(bad))
             assert refused.status_code == 401 and "access key" in refused.json()["message"], bad
         assert (await c.post(**_post(good, Origin="https://evil.example"))).status_code == 403

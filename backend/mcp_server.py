@@ -1,4 +1,4 @@
-"""The MCP server: lets a code editor's AI (Claude Code, Cursor) read the user's repositories on Adra-AI, at /mcp.
+"""The MCP server: lets another AI (Claude Code, Cursor, the Claude app) read the user's repositories on Adra-AI, at /mcp.
 
 Read-only. Every call carries an access key (backend/access_keys.py) and sees only that user's repositories. Nothing here
 calls the LLM: the editor's own AI does the thinking. Only `search_code` costs anything, one embedding, so it is limited
@@ -10,6 +10,7 @@ it is not ours: nothing here may ever change or delete something without a perso
 import asyncio
 import difflib
 import logging
+import re
 import time
 from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
@@ -132,9 +133,10 @@ class McpEndpoint:
             body = {"error": True, "message": message, "status_code": code, "path": "/mcp"}
             await JSONResponse(body, code, headers=headers)(scope, receive, send)
 
-        scheme, _, key = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1").partition(" ")
+        # With or without "Bearer": some versions of the Claude app send the header exactly as the user typed it
+        key = re.sub(r"^bearer\s+", "", dict(scope["headers"]).get(b"authorization", b"").decode("latin-1").strip(), flags=re.I)
         async with self.session_factory() as db:
-            user_id = await user_of_key(db, key.strip()) if scheme.lower() == "bearer" else None
+            user_id = await user_of_key(db, key)
         if user_id is None:
             return await refuse(401, "This access key is missing, wrong, expired or deleted. Make one on Adra-AI, under Connect your editor.",
                                 **{"WWW-Authenticate": "Bearer"})

@@ -206,11 +206,13 @@ flowchart LR
 - **Context-aware planning** — Leverages existing code patterns and structure when planning changes
 
 ### Use it from your code editor (MCP)
-Adra-AI is also a [Model Context Protocol](https://modelcontextprotocol.io) server, so the AI in Claude Code or Cursor can search and read the repositories a user has indexed. It is read-only. Open **Connect your editor** in the profile menu to make an access key and copy the setup:
+Adra-AI is also a [Model Context Protocol](https://modelcontextprotocol.io) server, so the AI in Claude Code, Cursor or the Claude app can search and read the repositories a user has indexed. It is read-only. Open **Connect your editor** in the profile menu to make an access key and copy the setup:
 
 ```bash
 claude mcp add --transport http --scope user adra-ai https://<your-backend>/mcp --header "Authorization: Bearer <key>"
 ```
+
+In the Claude app (desktop, web, phone), add it as a custom connector with the same address and the key as its API key. Use a personal plan: on a Team or Enterprise plan the whole organization would share the key.
 
 - **Six tools** — `list_repositories`, `list_files`, `file_outline`, `read_file`, `find_text` (exact text) and `search_code` (by meaning)
 - **Two skills** — Step-by-step guides served with the tools, in editors that support them: `explain-repository` and `check-change-impact`

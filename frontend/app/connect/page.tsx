@@ -1,6 +1,6 @@
 'use client';
 
-/** Keys that let Claude Code or Cursor read the user's repositories (backend/access_keys.py, backend/mcp_server.py). */
+/** Keys that let Claude Code, Cursor or the Claude app read the user's repositories (backend/access_keys.py, backend/mcp_server.py). */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { accessKeysAPI, MCP_URL, projectsAPI, repositoriesAPI, type AccessKey } from '../../api-client';
@@ -12,7 +12,7 @@ import { LoadingScreen } from '../../components/LoadingScreen';
 import { MenuButton } from '../../components/MenuButton';
 import { Sidebar } from '../../components/Sidebar';
 
-const EDITORS = {
+const EDITORS: Record<'Claude Code' | 'Cursor', { where: string; setup: (key: string) => string }> = {
   'Claude Code': {
     where: 'Run this in a terminal. It works in all your projects.',
     setup: (key: string) => `claude mcp add --transport http --scope user adra-ai ${MCP_URL} --header "Authorization: Bearer ${key}"`,
@@ -22,7 +22,47 @@ const EDITORS = {
     setup: (key: string) => JSON.stringify({ mcpServers: { 'adra-ai': { url: MCP_URL, headers: { Authorization: `Bearer ${key}` } } } }, null, 2),
   },
 };
-type Editor = keyof typeof EDITORS;
+const APPS = ['Claude Code', 'Cursor', 'Claude app'] as const;
+type App = typeof APPS[number];
+
+/** The Claude app has no file or command to copy: a connector is added on a screen (claude.com/docs/connectors/custom/add-unlisted). */
+function ClaudeAppSteps() {
+  return (
+    <>
+      <p className="mt-3 text-sm leading-relaxed text-fg-secondary">
+        Add it once and it works in the Claude app on your computer and phone, and on claude.ai. For the Code tab of the desktop
+        app, use the Claude Code setup instead.
+      </p>
+      <ol className="mt-4 pl-5 space-y-3 list-decimal text-sm leading-relaxed text-fg">
+        <li>
+          Open{' '}
+          <a href="https://claude.ai/customize/connectors" target="_blank" rel="noreferrer" className="text-accent underline">Connectors in Claude</a>,
+          signed in to the same account as the app.
+        </li>
+        <li>Click <b>Add</b>, then <b>Add custom connector</b>.</li>
+        <li>
+          Enter this address, with the name Adra-AI, and continue.
+          <div className="mt-2 flex items-center gap-3">
+            <div className="flex-1 min-w-0"><CodeBox text={MCP_URL} /></div>
+            <CopyButton text={MCP_URL} label="Copy" />
+          </div>
+        </li>
+        <li>
+          For the sign-in, choose <b>API key</b> and paste your key from above. If it asks how to send the key, choose{' '}
+          <b>Authorization: Bearer</b>.
+          <p className="mt-1 text-fg-secondary">
+            No API key choice? Choose <b>No sign-in</b>, open <b>Request headers</b>, pick <b>authorization</b> and paste the key there.
+          </p>
+        </li>
+        <li>Click <b>Add</b>, and <b>Connect</b> if it shows. Then start a new chat.</li>
+      </ol>
+      <p className="mt-4 text-sm leading-relaxed text-warning">
+        Claude keeps the key in the account you add it to. On a Team or Enterprise plan the whole organization would share it, and
+        everyone could read your repositories, so use this only with a personal plan.
+      </p>
+    </>
+  );
+}
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -55,7 +95,7 @@ export default function ConnectPage() {
   const [creating, setCreating] = useState(false);
   const [newKey, setNewKey] = useState<{ id: string; key: string } | null>(null);
   const [deleting, setDeleting] = useState<AccessKey | null>(null);
-  const [editor, setEditor] = useState<Editor>('Claude Code');
+  const [editor, setEditor] = useState<App>('Claude Code');
 
   const loadKeys = useCallback(() => {
     setFailed(false);
@@ -109,7 +149,7 @@ export default function ConnectPage() {
         <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-12 pb-16">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-fg">Connect your editor</h1>
           <p className="mt-3 text-sm leading-relaxed text-fg-secondary">
-            Let the AI in Claude Code or Cursor search and read the repositories you have on Adra-AI. It can&apos;t change them.
+            Let the AI in Claude Code, Cursor or the Claude app search and read the repositories you have on Adra-AI. It can&apos;t change them.
           </p>
           <p className="mt-2 text-sm leading-relaxed text-fg-secondary">
             It reads the copy Adra-AI made when you added the repository, plus edits you made here. For newer code, delete the
@@ -173,9 +213,9 @@ export default function ConnectPage() {
 
           <section className="mt-12">
             <div className="flex items-center justify-between gap-4">
-              <h2 className="text-base font-semibold text-fg">Add it to your editor</h2>
+              <h2 className="text-base font-semibold text-fg">Add it to your editor or app</h2>
               <div className="flex rounded-lg p-0.5" style={{ background: 'var(--bg-active)' }}>
-                {(Object.keys(EDITORS) as Editor[]).map(option => (
+                {APPS.map(option => (
                   <button
                     key={option} type="button" onClick={() => setEditor(option)} aria-pressed={editor === option}
                     className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
@@ -188,19 +228,23 @@ export default function ConnectPage() {
                 ))}
               </div>
             </div>
-            <div className="mt-3 mb-3 flex items-center justify-between gap-4">
-              <p className="text-sm text-fg-secondary">
-                {EDITORS[editor].where}{!newKey && ' Put your key where it says YOUR_KEY.'}
-              </p>
-              <CopyButton text={EDITORS[editor].setup(newKey?.key ?? 'YOUR_KEY')} label="Copy" />
-            </div>
-            <CodeBox text={EDITORS[editor].setup(newKey?.key ?? 'YOUR_KEY')} />
+            {editor === 'Claude app' ? <ClaudeAppSteps /> : (
+              <>
+                <div className="mt-3 mb-3 flex items-center justify-between gap-4">
+                  <p className="text-sm text-fg-secondary">
+                    {EDITORS[editor].where}{!newKey && ' Put your key where it says YOUR_KEY.'}
+                  </p>
+                  <CopyButton text={EDITORS[editor].setup(newKey?.key ?? 'YOUR_KEY')} label="Copy" />
+                </div>
+                <CodeBox text={EDITORS[editor].setup(newKey?.key ?? 'YOUR_KEY')} />
+              </>
+            )}
           </section>
 
           <section className="mt-12">
             <h2 className="text-base font-semibold text-fg">Try it</h2>
             <p className="mt-1 text-sm leading-relaxed text-fg-secondary">
-              Ask your editor: &ldquo;Use adra-ai to explain how my repository works.&rdquo; Claude Code also gets two guides you can
+              Ask it: &ldquo;Use adra-ai to explain how my repository works.&rdquo; Claude Code also gets two guides you can
               run: <code>/adra-ai:explain-repository</code> and <code>/adra-ai:check-change-impact</code>.
             </p>
             <p className="mt-3 text-sm leading-relaxed text-fg-secondary">
@@ -212,7 +256,7 @@ export default function ConnectPage() {
 
       {deleting && (
         <DeleteDialog title={`Delete ${deleting.name}`} onDelete={() => remove(deleting)} onClose={() => setDeleting(null)}>
-          Editors that use this key lose access to your repositories at once.
+          Everything that uses this key loses access to your repositories at once.
         </DeleteDialog>
       )}
     </div>
