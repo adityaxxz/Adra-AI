@@ -192,6 +192,26 @@ export const accountAPI = {
   getLimits: async (): Promise<MyLimits> => (await api.get('/me/limits')).data,
 };
 
+/** Where a code editor connects (backend/mcp_server.py). */
+export const MCP_URL = `${API_URL.replace(/\/$/, '')}/mcp`;
+
+export interface AccessKey {
+  id: string;
+  name: string;
+  hint: string;                  // the last characters of the key
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+  expired: boolean;
+}
+
+export const accessKeysAPI = {
+  list: async (): Promise<AccessKey[]> => (await api.get('/access-keys')).data,
+  /** The reply is the only place `key` is ever shown. */
+  create: async (name: string): Promise<AccessKey & { key: string }> => (await api.post('/access-keys', { name })).data,
+  remove: async (id: string) => { await api.delete(`/access-keys/${id}`); },
+};
+
 // Generation API
 export const generationAPI = {
   startGeneration: async (data: {

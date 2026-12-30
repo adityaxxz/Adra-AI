@@ -3,8 +3,8 @@ from agent.repository.embeddings import embed_text
 from agent.repository.vector_store import search
 
 
-def retrieve(query: str, k: int = DEFAULT_RETRIEVAL_K, collection_name: str = None) -> list[SearchResult]:
-    query_embedding = embed_text(query, task_type="RETRIEVAL_QUERY")
+def retrieve(query: str, k: int = DEFAULT_RETRIEVAL_K, collection_name: str = None, **embedding) -> list[SearchResult]:
+    query_embedding = embed_text(query, task_type="RETRIEVAL_QUERY", **embedding)
 
     results = search(query_embedding, collection_name=collection_name, limit=k)
 

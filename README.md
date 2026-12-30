@@ -205,6 +205,20 @@ flowchart LR
 - **GitHub integration** — Clone and index public GitHub repositories automatically
 - **Context-aware planning** — Leverages existing code patterns and structure when planning changes
 
+### Use it from your code editor (MCP)
+Adra-AI is also a [Model Context Protocol](https://modelcontextprotocol.io) server, so the AI in Claude Code or Cursor can search and read the repositories a user has indexed. It is read-only. Open **Connect your editor** in the profile menu to make an access key and copy the setup:
+
+```bash
+claude mcp add --transport http --scope user adra-ai https://<your-backend>/mcp --header "Authorization: Bearer <key>"
+```
+
+- **Six tools** — `list_repositories`, `list_files`, `file_outline`, `read_file`, `find_text` (exact text) and `search_code` (by meaning)
+- **Two skills** — Step-by-step guides served with the tools, in editors that support them: `explain-repository` and `check-change-impact`
+- **Access keys** — Shown once and stored only as a SHA-256 hash, valid for 90 days, at most 5 per user, deleted at any time. A key opens the MCP server and nothing else
+- **Cost** — No LLM calls. Only `search_code` uses an embedding: 30 searches a day per user, 60 for everyone
+- **What it reads** — Adra-AI's own copy, taken when the repository was added. Every result shows its date, because later commits and local changes are not in it
+- **Untrusted text** — File contents are fenced and labelled as data. How the editor's AI treats them is up to that AI, so no tool can change anything
+
 ### Web App
 - **One start box** — Describe an app to build, paste a GitHub link, or drop a folder anywhere on the dashboard; recent chats are listed below it
 - **Chat-style pages** — A build shows its files as they are written, then carries on as a chat about the finished project. Files open beside the chat, and file names in answers are clickable
@@ -411,6 +425,8 @@ Key endpoints include:
 - `GET /projects/{id}/download`, `GET /repositories/{id}/download` - Download as a zip
 - `GET /chats/recent`, `/repositories/{id}/chats` - Saved chats (list, read, save, rename, delete)
 - `GET /me/limits` - Requests left today and what the user may still add
+- `GET /access-keys`, `POST /access-keys`, `DELETE /access-keys/{id}` - Keys for the MCP server
+- `POST /mcp` - The MCP server for code editors (needs an access key, not a login)
 - `POST /feedback` - Thumbs up/down on a reply
 - `GET /admin/quota`, `GET /admin/evals` - AI quota left, and online evaluation results (admins only)
 - `WS /ws/{session_id}` - WebSocket for real-time progress updates (`/ws/chats` announces chat changes). The first message must carry the sign-in token
@@ -526,6 +542,7 @@ Adra-AI/
 │       ├── code_only.py           # Hides comments and documents from the agents, puts them back after an edit
 │       ├── file_hash.py           # SHA256 file hashing for incremental indexing
 │       ├── guidelines.py          # AGENTS.md and similar: followed only when the user asks
+│       ├── outline.py             # Classes, functions and headings of a file with their lines
 │       ├── models.py              # CodeChunk and IndexingStats Pydantic models
 │       ├── named_files.py         # Finds the files a question names
 │       ├── retriever.py           # Qdrant semantic search retriever
@@ -536,6 +553,9 @@ Adra-AI/
 │   ├── main.py           # REST API endpoints + lifespan management
 │   ├── auth.py           # OAuth 2.0 handlers + JWT (HS256) authentication
 │   ├── db_models.py      # SQLAlchemy ORM models (users, projects, repositories, chats, runs, feedback, usage)
+│   ├── mcp_server.py     # MCP server for code editors: read-only tools at /mcp
+│   ├── mcp_skills/       # Guides (SKILL.md) served with those tools
+│   ├── access_keys.py    # Keys that open the MCP server
 │   ├── agent_integration.py  # Bridge layer: agents ↔ database
 │   ├── websocket_manager.py  # WebSocket connection manager + ProgressReporter
 │   ├── background_tasks.py   # Async task executor (ThreadPoolExecutor bridge)
@@ -553,7 +573,7 @@ Adra-AI/
 │   ├── error_handlers.py     # Centralized error handling middleware
 │   └── rate_limit.py         # slowapi per-IP limiter (currently disabled: behind Heroku's router every request shares an IP)
 ├── frontend/             # Next.js frontend
-│   ├── app/              # Pages: home, sign-in, dashboard, project, repository, admin
+│   ├── app/              # Pages: home, sign-in, dashboard, project, repository, connect your editor, admin
 │   ├── components/       # Sidebar, start box, chat, file panel, diff review
 │   ├── lib/              # Chat storage, themes, downloads, error messages
 │   ├── api-client.ts     # REST client

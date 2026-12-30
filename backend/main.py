@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from slowapi.errors import RateLimitExceeded
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route
 import zipfile
 import io
 import shutil
@@ -50,6 +51,8 @@ from backend.other_files import files_left_out, load_other_files, pack_other_fil
 from backend.storage import CODE_FULL, code_is_full
 from backend.usage_store import IndexBudget, RefreshBudget, quota_status, save_usage
 from backend.body_limit import BodyLimit
+from backend.access_keys import MAX_NAME_CHARS, create_key, delete_key, list_keys
+from backend.mcp_server import McpEndpoint
 from backend.chat_store import MAX_TITLE_CHARS, delete_chat, get_chat, list_chats, recent_chats, recent_history, rename_chat, save_chat
 from agent.llm_client import LLM_PROVIDER, MODEL_NAME
 from agent.repository.named_files import named_files
@@ -189,7 +192,8 @@ async def lifespan(app: FastAPI):
         await conn.execute(SEPARATE_CLONE_FOLDERS)
     await fail_orphaned_runs()
     leftovers = asyncio.create_task(remove_deleted_indexes())   # noqa: F841 - in the background; kept so it isn't collected
-    yield
+    async with mcp_endpoint.run():
+        yield
     # Shutdown
     async with async_session() as db:
         await save_usage(db)
@@ -259,6 +263,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# The MCP server for code editors. Both spellings are the same address, so that neither is redirected.
+mcp_endpoint = McpEndpoint(lambda: async_session(), origins=_allowed_origins)
+for _path in ("/mcp", "/mcp/"):
+    app.router.routes.append(Route(_path, mcp_endpoint))
+
 
 # Dependency: Database session
 async def get_db() -> AsyncSession:
@@ -327,6 +336,11 @@ class ChatSaveRequest(BaseModel):
 class RenameRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+
+
+class AccessKeyRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=MAX_NAME_CHARS)
 
 
 class ChatRenameRequest(BaseModel):
@@ -489,6 +503,27 @@ async def get_my_limits(current_user: dict = Depends(get_current_user), db: Asyn
         "can_upload_folder": is_admin or "local" not in providers,
         "can_open_admin": user is not None and user.role == UserRole.ADMIN,   # the same rule as require_admin
     }
+
+
+@app.get("/access-keys")
+async def list_access_keys(current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """The user's keys for the MCP server, without the keys themselves."""
+    return await list_keys(db, current_user["sub"])
+
+
+@app.post("/access-keys")
+async def create_access_key(request: AccessKeyRequest, current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Make a key. This reply is the only place it is ever shown."""
+    key, details = await create_key(db, current_user["sub"], request.name)
+    return JSONResponse({"key": key, **details}, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/access-keys/{key_id}")
+async def delete_access_key(key_id: str, current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Delete a key. It stops working at once."""
+    if not await delete_key(db, current_user["sub"], key_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Key not found")
+    return {"deleted": key_id}
 
 
 # =========================

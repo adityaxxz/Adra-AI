@@ -233,11 +233,11 @@ def ensure_repo_on_disk(local_path: str, files: dict, repo_id: str, other_files:
     return str(target)
 
 
-def search_repository(query: str, k: int = DEFAULT_RETRIEVAL_K, collection_name: str = None):
+def search_repository(query: str, k: int = DEFAULT_RETRIEVAL_K, collection_name: str = None, **embedding):
     """
-    Semantic search across indexed repository.
+    Semantic search across indexed repository. `embedding`: options for embed_text, such as retries.
     """
-    return retrieve(query=query, k=k, collection_name=collection_name)
+    return retrieve(query=query, k=k, collection_name=collection_name, **embedding)
 
 
 def clone_dir_for(repo_id: str) -> str:

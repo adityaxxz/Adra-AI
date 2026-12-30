@@ -125,6 +125,22 @@ class DeletedIndex(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class AccessKey(Base):
+    """Lets a code editor use the MCP server as this user (see backend/access_keys.py). Good for nothing else."""
+    __tablename__ = "access_keys"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    key_hash = Column(String, unique=True, nullable=False)   # the key itself is never stored
+    hint = Column(String, nullable=False)                    # its last characters, to tell keys apart
+    can_edit = Column(Boolean, default=False, nullable=False)   # for the edit tools, which don't exist yet
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    last_used_at = Column(DateTime(timezone=True))
+
+
 class Session(Base):
     __tablename__ = "sessions"
     

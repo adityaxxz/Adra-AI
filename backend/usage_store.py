@@ -37,6 +37,10 @@ INDEX_PIECES_PER_USER_PER_DAY = int(os.getenv("INDEX_PIECES_PER_USER_PER_DAY", "
 INDEX_PIECES_PER_DAY = int(os.getenv("INDEX_PIECES_PER_DAY", "800"))
 MAX_REFRESH_PIECES = int(os.getenv("MAX_REFRESH_PIECES", "200"))   # re-indexing the files one edit changed
 
+# Searches by meaning from code editors (backend/mcp_server.py), one embedding each. An agent can ask for dozens in a row.
+MCP_SEARCHES_PER_USER_PER_DAY = int(os.getenv("MCP_SEARCHES_PER_USER_PER_DAY", "30"))
+MCP_SEARCHES_PER_DAY = int(os.getenv("MCP_SEARCHES_PER_DAY", "60"))
+
 PACIFIC = ZoneInfo("America/Los_Angeles")
 DAY = timedelta(days=1)
 
@@ -176,3 +180,23 @@ class RefreshBudget:
     def approve(self, total: int, needed: int) -> None:
         if needed > MAX_REFRESH_PIECES:
             raise RepositoryRefused(f"{needed} pieces changed, more than the {MAX_REFRESH_PIECES} an edit may re-index")
+
+
+async def claim_mcp_search(user_id: str, session_factory) -> None:
+    """Count one search by meaning, or raise RepositoryRefused if the user's or everyone's are used up for today."""
+    async with _approving, session_factory() as db:
+        await save_usage(db)
+        now = datetime.now(timezone.utc)
+        day_start, day_end = pacific_day(now)
+        mine, everyone = f"mcp-search:{user_id}", "mcp-search"
+        used = dict((await db.execute(
+            select(ApiUsage.name, func.sum(ApiUsage.calls)).group_by(ApiUsage.name)
+            .where(ApiUsage.hour >= day_start, ApiUsage.name.in_([mine, everyone]))
+        )).all())
+        for name, limit, whose in ((mine, MCP_SEARCHES_PER_USER_PER_DAY, "Your"), (everyone, MCP_SEARCHES_PER_DAY, "Adra-AI's")):
+            if used.get(name, 0) >= limit:
+                raise RepositoryRefused(f"{whose} {limit} searches by meaning for today are used up. They come back in "
+                                        f"{wait_text((day_end - now).total_seconds())}.")
+        for name in (mine, everyone):
+            usage.count(name)
+        await save_usage(db)

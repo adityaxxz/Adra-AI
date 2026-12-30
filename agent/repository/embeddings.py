@@ -69,7 +69,7 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
     )
 
 
-def embed_text(text: str, *, task_type: str) -> list[float]:
+def embed_text(text: str, *, task_type: str, retries: int = EMBED_RATE_LIMIT_RETRIES) -> list[float]:
     """Embed text with an explicit Gemini `task_type`.
 
     Gemini's embedding model computes different (asymmetric) vectors depending
@@ -82,7 +82,7 @@ def embed_text(text: str, *, task_type: str) -> list[float]:
     try:
         vector = call_with_rate_limit_backoff(
             lambda: embeddings.embed_query(text, task_type=task_type),
-            retries=EMBED_RATE_LIMIT_RETRIES, max_wait=EMBED_RATE_LIMIT_MAX_WAIT_SEC, label="embeddings",
+            retries=retries, max_wait=EMBED_RATE_LIMIT_MAX_WAIT_SEC, label="embeddings",
         )
         usage.count(usage.EMBEDDINGS)
         return vector

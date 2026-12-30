@@ -72,6 +72,18 @@ xxhash==3.7.0
 tree-sitter==0.27.0
 tree-sitter-javascript==0.25.0
 
+# ── MCP server (backend/mcp_server.py) ────────────────────────────────────────
+mcp[skills]==2.4.1
+httpcore2==2.18.4
+httpx2==2.18.4
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+mcp-types==2.4.1
+referencing==0.37.0
+rpds-py==2026.9.1
+sse-starlette==5.0.0
+truststore==0.10.5
+
 # ── HTTP / Networking ──────────────────────────────────────────────────────────
 httpx==0.28.1
 httpcore==1.0.9
@@ -108,7 +120,7 @@ frozenlist==1.8.0
 multidict==6.9.1
 propcache==0.5.2
 yarl==1.25.1
-idna==3.17
+idna==3.22
 certifi==2026.10.18
 charset-normalizer==3.4.7
 urllib3==2.8.0

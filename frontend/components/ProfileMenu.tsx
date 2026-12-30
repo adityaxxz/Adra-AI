@@ -73,6 +73,12 @@ export function ProfileMenu({ user, onLogout }: { user: { name?: string; email?:
             </div>
           </div>
           <div className="divider !my-1" />
+          <Link href="/connect" onClick={() => setOpen(false)} className="profile-menu-item">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l-3 3 3 3m8-6l3 3-3 3M13.5 6l-3 12" />
+            </svg>
+            Connect your editor
+          </Link>
           {limits?.can_open_admin && (
             <Link href="/admin" onClick={() => setOpen(false)} className="profile-menu-item">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
