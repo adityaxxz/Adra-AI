@@ -1,0 +1,392 @@
+# The questions for evals/search_eval.py, on the two repositories in evals/search_repos/ (Adra-AI at 530c8b7, Starlette 1.3.1).
+# `answer`: every file needed to answer, and text that the right piece of that file contains (any one of the lines).
+# Written from the code before any search was run. Never change an answer because search missed it.
+# held_out: only its share in the totals is shown. Don't look at which of them fail while working on the search.
+
+- id: adra-01
+  repo: adra
+  kind: meaning
+  question: "How does the app stop one person from using up all the AI requests?"
+  answer:
+    backend/guardrails.py: ["async def enforce_rate_limit("]
+
+- id: adra-02
+  repo: adra
+  kind: meaning
+  held_out: true
+  question: "What happens to a build that was still running when the server restarted?"
+  answer:
+    backend/main.py: ["async def fail_orphaned_runs("]
+
+- id: adra-03
+  repo: adra
+  kind: meaning
+  question: "In edit_review.py, how is a rejected edit undone?"
+  answer:
+    backend/edit_review.py: ["def apply_review("]
+
+- id: adra-04
+  repo: adra
+  kind: meaning
+  question: "Where is a request with a huge body turned away before it is read?"
+  answer:
+    backend/body_limit.py: ["class BodyLimit:"]
+
+- id: adra-05
+  repo: adra
+  kind: meaning
+  held_out: true
+  question: "How does the app make sure an email address really belongs to the person signing in?"
+  answer:
+    backend/auth.py: ["def _unverified_email(", "raise _unverified_email("]
+
+- id: adra-06
+  repo: adra
+  kind: meaning
+  question: "Which finished runs does the AI judge grade, and how are they picked?"
+  answer:
+    backend/online_eval.py: ["def is_sampled("]
+
+- id: adra-07
+  repo: adra
+  kind: meaning
+  held_out: true
+  question: "How are two browsers writing to the same chat kept from overwriting each other?"
+  answer:
+    backend/chat_store.py: ["def merge_messages(", "async def save_chat("]
+
+- id: adra-08
+  repo: adra
+  kind: meaning
+  question: "How does a follow-up question know what was said before it?"
+  answer:
+    backend/chat_store.py: ["def recent_history("]
+
+- id: adra-09
+  repo: adra
+  kind: meaning
+  held_out: true
+  question: "How does a project get its name when the user only types a description?"
+  answer:
+    frontend/lib/startInput.ts: ["export function nameFromPrompt("]
+
+- id: adra-10
+  repo: adra
+  kind: meaning
+  question: "How does the page avoid flashing the wrong colours while it loads?"
+  answer:
+    frontend/lib/themeScript.ts: ["export const THEME_INIT_SCRIPT"]
+
+- id: adra-11
+  repo: adra
+  kind: name
+  question: "Where is one_at_a_time used?"
+  answer:
+    backend/guardrails.py: ["await one_at_a_time(db, user_id)"]
+    backend/access_keys.py: ["await one_at_a_time(db, user_id)"]
+    backend/storage.py: ["await one_at_a_time(db, user_id)"]
+    backend/main.py: ["await one_at_a_time(db, current_user[\"sub\"])"]
+
+- id: adra-12
+  repo: adra
+  kind: name
+  held_out: true
+  question: "What does pacific_day return?"
+  answer:
+    backend/usage_store.py: ["def pacific_day("]
+
+- id: adra-13
+  repo: adra
+  kind: name
+  question: "What calls flush_chat?"
+  answer:
+    backend/chat_store.py: ["await flush_chat("]
+
+- id: adra-14
+  repo: adra
+  kind: name
+  question: "What is HISTORY_LAST_ANSWER_CHARS for?"
+  answer:
+    backend/chat_store.py: ["HISTORY_LAST_ANSWER_CHARS = ", "HISTORY_LAST_ANSWER_CHARS if "]
+
+- id: adra-15
+  repo: adra
+  kind: name
+  held_out: true
+  question: "What does claim_session do, and where is it called?"
+  answer:
+    backend/websocket_manager.py: ["def claim_session("]
+    backend/main.py: ["manager.claim_session("]
+
+- id: adra-16
+  repo: adra
+  kind: name
+  question: "What does SEPARATE_CLONE_FOLDERS do?"
+  answer:
+    backend/main.py: ["SEPARATE_CLONE_FOLDERS = "]
+
+- id: adra-17
+  repo: adra
+  kind: name
+  held_out: true
+  question: "Where is UserError thrown?"
+  answer:
+    frontend/lib/folder.ts: ["throw new UserError("]
+
+- id: adra-18
+  repo: adra
+  kind: several
+  question: "How does the app keep images and other files that aren't code, and which folders does it skip?"
+  answer:
+    backend/other_files.py: ["def pack_other_files("]
+    backend/repo_zip.py: ["SKIP_DIRS = {", "def downloadable_files("]
+
+- id: adra-19
+  repo: adra
+  kind: several
+  held_out: true
+  question: "How does a thumbs down lead to a grade from the AI judge?"
+  answer:
+    backend/main.py: ["async def submit_feedback("]
+    backend/online_eval.py: ["async def grade_run(", "ON_THUMBS_DOWN = "]
+
+- id: adra-20
+  repo: adra
+  kind: several
+  question: "How is the size of an uploaded folder limited, in the browser and on the server?"
+  answer:
+    frontend/lib/folder.ts: ["function checked(", "export const MAX_UPLOAD_FILES"]
+    backend/main.py: ["MAX_UPLOAD_BYTES"]
+
+- id: adra-21
+  repo: adra
+  kind: several
+  held_out: true
+  question: "When a chat changes in one browser, how do the user's other browsers find out?"
+  answer:
+    frontend/lib/chatStorage.ts: ["message.type === 'chat_changed'"]
+    backend/main.py: ["\"chat_changed\""]
+    backend/websocket_manager.py: ["async def send_to_user("]
+
+- id: adra-22
+  repo: adra
+  kind: several
+  question: "How is an access key made, and where is it checked when an editor connects?"
+  answer:
+    backend/access_keys.py: ["async def create_key("]
+    backend/mcp_server.py: ["await user_of_key(db, key)"]
+
+- id: adra-23
+  repo: adra
+  kind: text
+  question: "Where does the message \"Your saved chats are full\" come from?"
+  answer:
+    backend/storage.py: ["CHATS_FULL = "]
+
+- id: adra-24
+  repo: adra
+  kind: text
+  held_out: true
+  question: "Which environment variable sets how many searches a code editor may do per day?"
+  answer:
+    backend/usage_store.py: ["MCP_SEARCHES_PER_USER_PER_DAY = int(", "MCP_SEARCHES_PER_DAY = int("]
+
+- id: adra-25
+  repo: adra
+  kind: text
+  question: "Where in auth.py do I change how long a login lasts?"
+  answer:
+    backend/auth.py: ["ACCESS_TOKEN_EXPIRE_MINUTES = 60"]
+
+- id: starlette-01
+  repo: starlette
+  kind: meaning
+  question: "How does it decide between sending a whole file and only a part of it?"
+  answer:
+    starlette/responses.py: ["def _should_use_range(", "def _parse_range_header(", "http_range = "]
+
+- id: starlette-02
+  repo: starlette
+  kind: meaning
+  held_out: true
+  question: "How does a browser get told that a static file it has cached hasn't changed?"
+  answer:
+    starlette/staticfiles.py: ["def is_not_modified(", "class NotModifiedResponse("]
+
+- id: starlette-03
+  repo: starlette
+  kind: meaning
+  question: "How can I run something after the reply has been sent?"
+  answer:
+    starlette/background.py: ["class BackgroundTask:"]
+
+- id: starlette-04
+  repo: starlette
+  kind: meaning
+  question: "How is ordinary blocking code kept from freezing the server?"
+  answer:
+    starlette/concurrency.py: ["async def run_in_threadpool("]
+
+- id: starlette-05
+  repo: starlette
+  kind: meaning
+  held_out: true
+  question: "How does gzip.py decide which replies to compress?"
+  answer:
+    starlette/middleware/gzip.py: ["class GZipMiddleware:", "async def send_with_compression(", "DEFAULT_EXCLUDED_CONTENT_TYPES = "]
+
+- id: starlette-06
+  repo: starlette
+  kind: meaning
+  question: "Where is a visitor's session kept between requests?"
+  answer:
+    starlette/middleware/sessions.py: ["class SessionMiddleware:"]
+
+- id: starlette-07
+  repo: starlette
+  kind: meaning
+  held_out: true
+  question: "What turns away requests made for the wrong host name?"
+  answer:
+    starlette/middleware/trustedhost.py: ["class TrustedHostMiddleware:"]
+
+- id: starlette-08
+  repo: starlette
+  kind: meaning
+  question: "How do I keep a password from showing up in logs and error pages?"
+  answer:
+    starlette/datastructures.py: ["class Secret:"]
+
+- id: starlette-09
+  repo: starlette
+  kind: meaning
+  held_out: true
+  question: "What happens when an address is missing its final slash?"
+  answer:
+    starlette/routing.py: ["self.redirect_slashes and route_path"]
+
+- id: starlette-10
+  repo: starlette
+  kind: meaning
+  question: "How is the page with the error details built when debug is on?"
+  answer:
+    starlette/middleware/errors.py: ["def generate_html(", "def debug_response("]
+
+- id: starlette-11
+  repo: starlette
+  kind: name
+  question: "Where is add_vary_header used?"
+  answer:
+    starlette/middleware/cors.py: ["add_vary_header("]
+    starlette/middleware/gzip.py: ["add_vary_header("]
+    starlette/middleware/sessions.py: ["add_vary_header("]
+
+- id: starlette-12
+  repo: starlette
+  kind: name
+  held_out: true
+  question: "What does get_route_path do?"
+  answer:
+    starlette/_utils.py: ["def get_route_path("]
+
+- id: starlette-13
+  repo: starlette
+  kind: name
+  question: "When is ClientDisconnect raised?"
+  answer:
+    starlette/requests.py: ["raise ClientDisconnect()"]
+    starlette/responses.py: ["raise ClientDisconnect()"]
+
+- id: starlette-14
+  repo: starlette
+  kind: name
+  question: "What does _will_roll check?"
+  answer:
+    starlette/datastructures.py: ["def _will_roll("]
+
+- id: starlette-15
+  repo: starlette
+  kind: name
+  held_out: true
+  question: "What is ENFORCE_DOMAIN_WILDCARD?"
+  answer:
+    starlette/middleware/trustedhost.py: ["ENFORCE_DOMAIN_WILDCARD = ", ", ENFORCE_DOMAIN_WILDCARD"]
+
+- id: starlette-16
+  repo: starlette
+  kind: name
+  question: "Where is iterate_in_threadpool used?"
+  answer:
+    starlette/responses.py: ["iterate_in_threadpool(content)"]
+
+- id: starlette-17
+  repo: starlette
+  kind: name
+  held_out: true
+  question: "What does mark_modified do?"
+  answer:
+    starlette/middleware/sessions.py: ["def mark_modified("]
+
+- id: starlette-18
+  repo: starlette
+  kind: name
+  question: "What calls build_environ?"
+  answer:
+    starlette/middleware/wsgi.py: ["environ = build_environ("]
+
+- id: starlette-19
+  repo: starlette
+  kind: several
+  question: "How does an HTTPException raised in a route turn into a reply?"
+  answer:
+    starlette/middleware/exceptions.py: ["def http_exception("]
+    starlette/_exception_handler.py: ["def wrap_app_handling_exceptions("]
+
+- id: starlette-20
+  repo: starlette
+  kind: several
+  held_out: true
+  question: "How are uploaded files read out of a form, and what holds their data?"
+  answer:
+    starlette/formparsers.py: ["class MultiPartParser:"]
+    starlette/datastructures.py: ["class UploadFile:"]
+
+- id: starlette-21
+  repo: starlette
+  kind: several
+  question: "How does login checking work, from the middleware to protecting a single route?"
+  answer:
+    starlette/middleware/authentication.py: ["class AuthenticationMiddleware:"]
+    starlette/authentication.py: ["def requires("]
+
+- id: starlette-22
+  repo: starlette
+  kind: several
+  held_out: true
+  question: "How is a number in an address, such as an id, matched and turned into an int?"
+  answer:
+    starlette/routing.py: ["def compile_path("]
+    starlette/convertors.py: ["class IntegerConvertor("]
+
+- id: starlette-23
+  repo: starlette
+  kind: several
+  question: "How are settings read from a .env file, and how is a list of host names read from one setting?"
+  answer:
+    starlette/config.py: ["class Config:", "def _read_file("]
+    starlette/datastructures.py: ["class CommaSeparatedStrings("]
+
+- id: starlette-24
+  repo: starlette
+  kind: text
+  question: "Where does \"Cannot add middleware after an application has started\" come from?"
+  answer:
+    starlette/applications.py: ["\"Cannot add middleware after an application has started\""]
+
+- id: starlette-25
+  repo: starlette
+  kind: text
+  held_out: true
+  question: "Where is the error for too many uploaded files raised?"
+  answer:
+    starlette/formparsers.py: ["Too many files. Maximum number of files is"]

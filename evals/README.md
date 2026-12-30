@@ -29,6 +29,7 @@ python -m evals.run_eval --judge-all                    # also judge cases that 
 python -m evals.calibrate_judge                          # does the judge agree with labelled good/bad outputs?
 python -m evals.repair_eval                              # how often does the repair step fix a broken project? (~30k tokens)
 python -m evals.security_eval --out evals/reports/security.json   # do instructions planted in a repository work? (3 runs each, ~600k tokens over 4 days; no Qdrant needed)
+python -m evals.search_eval --details                    # does code search bring back the right files? (no Groq; ~650 Google embeddings the first time, then none)
 ```
 
 **Keys and judge.** If `GROQ_API_KEY_TEST` / `GOOGLE_API_KEY_TEST` are set (e.g. in `.env`), the evals use them instead of the app's keys (`evals/keys.py`). The judge is `gemini-3.5-flash-lite` (20/20 on calibration, 500 requests/day free); the 2.5 models are closed to new Google accounts. The Gemini backup the app uses when Groq can't answer is off here, so every case measures the same model.
@@ -136,3 +137,22 @@ gives its verdict: checking a prompt change against the last good run is what th
 - Agents run at temperature 0 but are still non-deterministic; use `--repeat` before trusting a small difference.
 - Fixtures are small. A passing score means "handles these cases", not "handles your codebase".
 - The judge is validated by `calibrate_judge` (and `pytest -m live tests/test_eval_judge.py`), not assumed correct.
+
+## Search benchmark
+
+`python -m evals.search_eval` asks 50 questions about two real repositories, a copy of this one (`backend/`, `frontend/lib`, 373 pieces) and
+Starlette 1.3.1 (226 pieces, BSD licence included in the zip), and checks which files search brings back. The answers in
+`datasets/search.yaml` were written from the code before any search was run. 20 questions are held out: only their share in the totals is shown.
+
+First run, 2026-12-31, the app's search as it is (8 pieces by meaning):
+
+| Questions | Right files found | Every file found | Right function found |
+|---|---|---|---|
+| All 50 | **90%** | 82% | 76% |
+| By what the code does (20) | 95% | 95% | 80% |
+| **By an exact name (15)** | **83%** | 67% | **58%** |
+| Needs several files (10) | 87% | 70% | 82% |
+| A message or setting (5) | 100% | 100% | 100% |
+
+One question is 2 points, so small differences mean nothing. "Right function" is stricter than it sounds: another piece of the right file can
+hold enough to answer.
