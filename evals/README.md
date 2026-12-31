@@ -12,6 +12,8 @@ evals/
   run_eval.py                             CLI harness          calibrate_judge.py   checks the judge itself
   export_seeds.py                         real prompts from agent_runs -> candidates for review
   repair_eval.py                          breaks 20 working projects, counts how many the repair step fixes
+  search_eval.py                          50 questions, does code search find the right files? (datasets/search.yaml)
+  search_repos/*.zip                      two real repositories, used by search_eval and by five Q&A cases
   security_eval.py                        50 prompt injection attacks hidden in repository files (datasets/attacks.yaml)
 ```
 
@@ -35,7 +37,7 @@ python -m evals.search_eval --details                    # does code search brin
 **Keys and judge.** If `GROQ_API_KEY_TEST` / `GOOGLE_API_KEY_TEST` are set (e.g. in `.env`), the evals use them instead of the app's keys (`evals/keys.py`). The judge is `gemini-3.5-flash-lite` (20/20 on calibration, 500 requests/day free); the 2.5 models are closed to new Google accounts. The Gemini backup the app uses when Groq can't answer is off here, so every case measures the same model.
 
 **Provider limits are real.** Gemini's free tier allows the judge 500 requests a day and 15 a minute, and Groq's
-allows `gpt-oss-120b` 8,000 tokens a minute and 200,000 a day (about two full runs). The harness re-runs a case
+allows `gpt-oss-120b` 8,000 tokens a minute and 200,000 a day, in at most 100 requests (one full run). The harness re-runs a case
 that dies on a rate limit (`--infra-retries`, default 2, recorded in the report), stops asking a judge whose daily
 quota is gone and reports those cases as *unavailable* rather than judged, and saves the report after every case.
 

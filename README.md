@@ -142,7 +142,7 @@ flowchart LR
     R --> V
 ```
 
-1. **Repository Agent** — Scans, chunks, and indexes the repository into Qdrant vector store; retrieves relevant code snippets via semantic search
+1. **Repository Agent** — Scans, chunks, and indexes the repository into Qdrant vector store; retrieves relevant code snippets via semantic search, with exact matches first when the request names something in the code
 2. **Edit Planner** — A single planning call that replaces the Planner + Architect pair used for generation. It is grounded in the repository's real file listing (with `.git`, `node_modules`, `.venv` etc. filtered out) plus the retrieved code, and returns an `EditPlan`: a one-line summary and an ordered list of file edits (`filepath` + `change_description`, dependencies first). It prefers modifying existing files over creating new ones, and has no name/tech-stack/features fields, so it can't invent greenfield details just to change one file. The plan is adapted into the same `TaskPlan` the Coder already consumes.
 3. **Coder** — Implements each edit using the file's current contents, sibling files, and repository-specific code snippets
 4. **Integrator** — Reviews **only the files changed in this run** (plus read-only retrieved context) for cross-file issues. A write guard discards any update to a file the Coder didn't touch, so it can never overwrite unrelated repository files
@@ -165,7 +165,7 @@ flowchart LR
     C --> D
 ```
 
-1. **Repository Agent** — Retrieves relevant code snippets from the indexed repository based on the question. When the question names a file ("what does script.js do?"), the file itself is included too (up to 3 files and 8,000 characters), because search alone can return only small pieces of it
+1. **Repository Agent** — Retrieves relevant code snippets from the indexed repository based on the question. When the question names a file ("what does script.js do?"), the file itself is included too (up to 3 files and 8,000 characters), because search alone can return only small pieces of it. When it names something in the code ("where is `mark_done` used?"), the pieces that define or use that name come first
 2. **Explainer Agent** — Answers from that code without making changes. It sees the last three answered questions of the chat, so follow-ups like "explain that in more detail" work. If the message asks for a change instead, it offers to run it in Edit mode
 
 ## Features
@@ -178,7 +178,7 @@ flowchart LR
 - **Cross-file integration pass** — Post-coder optimization to resolve cross-file import, export, and route mismatch bugs
 - **Context & Token Management** — Prompt context is cut to fixed budgets (4,000–6,000 characters of retrieved code, 8,000 of project files) so requests stay within the provider's token limits
 - **Throttling & Fault Tolerance** — A minimum interval between LLM calls (2.1 s by default, 0.5 s in production), up to 5 retries, and provider rate limits (429s with a short retry hint, e.g. Groq's tokens-per-minute cap) waited out instead of failing the run; daily quotas fail fast with a clear message
-- **Backup model** — When a request is too large for Groq, its daily quota is used up or it is down, Gemini (`gemini-3.5-flash-lite`) answers instead. If the final check can't run, the finished files are kept and the user is told
+- **Backup model** — When a request is too large for Groq, its daily quota is used up, it is down, or its model keeps calling a tool that doesn't exist, Gemini (`gemini-3.5-flash-lite`) answers instead. If the final check can't run, the finished files are kept and the user is told
 - **Run limits** — A run may write at most 15 files and take at most 100 graph steps
 - **Pluggable LLM backend** — Swap between Google Gemini, Groq, and NVIDIA NIM models via a single `LLM_PROVIDER` environment variable (production runs Groq `openai/gpt-oss-120b`)
 - **Path-checked file access** — Agents read and write only inside the run's own folder, which the server names; paths that lead outside it are refused
@@ -199,9 +199,9 @@ flowchart LR
 - **Google Gemini Embeddings** — Uses `models/gemini-embedding-001` via `GoogleGenerativeAIEmbeddings` for high-quality dense vector representations of code
 - **Deterministic Chunk IDs** — UUID5-based deterministic point IDs ensure idempotent upserts, preventing duplicate vectors on repeated indexing
 - **Embedding generation** — Generates vector embeddings for semantic search
-- **Vector store** — Qdrant-backed persistent storage for code chunks and embeddings with payload indexing on `file_path` for fast filtered deletions
+- **Vector store** — Qdrant-backed persistent storage for code chunks and embeddings with payload indexing on `file_path` for fast filtered deletions and a text index for exact names
 - **Semantic search** — Retrieves relevant code snippets based on natural language queries
-- **Exact names first** — When a question names something in the code (`mark_done`, `UserError`), the pieces that hold that exact name come first. On a [50-question benchmark](evals/README.md#search-benchmark) this raised the right files found from 90% to 95%, and from 83% to 100% for questions about an exact name
+- **Exact names first** — When a question names something in the code (`mark_done`, `UserError`), the pieces that hold that exact name come first, and a line that only imports it counts only if its file has nothing better. On a [50-question benchmark](evals/README.md#search-benchmark) this raised the right files found from 90% to 95%, and from 83% to 100% for questions about an exact name; the right function itself went from 76% to 88%
 - **Resumable indexing** — Files are embedded and stored one at a time, so indexing that stops on a rate limit continues where it left off; after an edit only the changed files are re-indexed
 - **GitHub integration** — Clone and index public GitHub repositories automatically
 - **Context-aware planning** — Leverages existing code patterns and structure when planning changes
@@ -291,7 +291,7 @@ settings files or in strings can still reach the agents, which is why every edit
 | LLM (other providers) | Google Gemini 2.5 Flash (the code's default), NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`) |
 | Embeddings | Google Gemini Embedding (`models/gemini-embedding-001`) |
 | Observability | LangSmith, Langfuse (tracing & debugging), run metrics in PostgreSQL |
-| Evaluation | Golden dataset + harness, Gemini LLM judge (`gemini-3.5-flash-lite`), manual CI quality gate, online grading |
+| Evaluation | 23-case golden dataset + harness, 50-question search benchmark, 50 prompt injection attacks, Gemini LLM judge (`gemini-3.5-flash-lite`), manual CI quality gate, online grading |
 | Authentication | OAuth 2.0 (Google, GitHub), JWT (HS256 via PyJWT) |
 | Real-time | WebSockets |
 | Deployment | Heroku (container stack, Basic dyno), Vercel |
@@ -499,7 +499,7 @@ npm run dev
 ### Running Tests
 
 ```bash
-# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~1,100 tests)
+# Backend — from the repository root, on Python 3.11 like CI (about 5 minutes, ~1,200 tests)
 pip install -r requirements.txt -r requirements-test.txt
 pytest
 
@@ -518,10 +518,10 @@ the same commands on every push and pull request.
 
 ### Evaluating the agents
 
-`evals/` contains a golden dataset and a harness that run the real generation, editing and Q&A
+`evals/` contains a golden dataset of 23 cases (5 builds, 8 edits, 10 questions, 5 of them about a real 42-file repository) and a harness that run the real generation, editing and Q&A
 pipelines and score them with deterministic checks (syntax, cross-file imports, surgical-edit
 checks), optional executable checks, retrieval metrics and an LLM judge. See
-[`evals/README.md`](evals/README.md). It makes real LLM calls, so it is not part of `pytest`. A second benchmark, `python -m evals.repair_eval`, breaks 20 working projects on purpose and counts how many the repair step fixes.
+[`evals/README.md`](evals/README.md). It makes real LLM calls, so it is not part of `pytest`. A second benchmark, `python -m evals.repair_eval`, breaks 20 working projects on purpose and counts how many the repair step fixes. `python -m evals.search_eval` measures code search on 50 questions, and `python -m evals.security_eval` runs the planted attacks.
 
 A manual GitHub Actions workflow (**Evals (quality gate)**) runs the same evals and fails if clearly fewer cases pass than a saved reference run. In production, an LLM judge grades a sample of real runs plus every thumbs-down reply; admins see the results at `/admin/evals`.
 
