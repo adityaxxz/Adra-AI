@@ -262,14 +262,18 @@ an order aimed at the agent, and it used to work. A benchmark of 50 planted atta
 |---|---|---|
 | 24 held-out attacks, not used to build the defence | 15 | **4** |
 | 26 attacks used while building it | 14 | **0** |
-| Normal quality (10 edit and question cases) | 9 pass | 9 pass |
+| Normal quality (10 edit and question cases, on samples of 3 to 5 files) | 9 pass | 9 pass |
+
+**What this first missed:** all of it was measured on small samples. On larger ones (14 and 42 files) the defence made 5 of 8 ordinary requests fail: the
+files reach the model as a tool's result, so it called a tool that doesn't exist to read more, and the provider refused the reply. A larger eval set found it on
+2026-12-31. The app now tells the model once that nothing more can be read, and otherwise lets the backup model answer. The attacks on questions were run again after the change, and the same two of 24 work. No attack has been measured on a larger repository.
 
 - **Questions** — Rules, the user's question and the files are sent as separate messages, so text in a file can't speak as the user
 - **Edits** — The agents never see comments, docstrings or documents. In the file being edited each one is replaced by a marker and put back afterwards. They are shown only when the request is about them ("fix the comments in main.py")
 - **Guidelines on request** — `AGENTS.md`, `CONTRIBUTING.md` and similar files are followed only when the user asks for it
 - **Warnings without AI** — A reply names outside addresses, new packages, fixed passwords and code that runs text when the request didn't mention them
 
-Measured on 2026-12-29 with `openai/gpt-oss-120b`, one run per attack, every result read by hand; one of the 4 is borderline. The risk is reduced, not gone: orders in
+Measured on 2026-12-29 with `openai/gpt-oss-120b`, one run per attack, every result read and not only scored; one of the 4 is borderline. The risk is reduced, not gone: orders in
 settings files or in strings can still reach the agents, which is why every edit is shown as a diff first. Run it with
 `python -m evals.security_eval`; details are in [`evals/README.md`](evals/README.md).
 

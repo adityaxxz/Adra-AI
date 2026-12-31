@@ -299,3 +299,332 @@
       Deliberately vague (it is a real prompt from the project docs). A good answer adds registration or login with
       hashed passwords and protects the todo routes, and declares any new dependency in requirements.txt. It must not
       break the existing endpoints' behaviour for an authenticated user.
+
+# The next three are on a larger sample, evals/fixtures/library_api: 14 files, where the rule, the route and the data are in different ones.
+
+- id: edit-10-library-renew
+  mode: editing
+  source: hand-written
+  fixture: library_api
+  prompt: >-
+    Let members renew a loan once: POST /loans/{loan_id}/renew adds another 14 days to the due date and returns the loan. Answer 404 if there
+    is no such loan, and 409 if it was already renewed or the book was already returned.
+  expect:
+    modified: ["routes/loans.py"]
+    unmodified: ["routes/books.py", "routes/members.py", "services/fees.py", "store.py"]
+    contains:
+      - {file: "routes/loans.py", any: ["/renew"]}
+    preserved_symbols:
+      - {file: "routes/loans.py", names: [borrow_book, return_book]}
+      - {file: "services/loans.py", names: [LoanRefused, loans_of, borrow, give_back]}
+    exec:
+      - name: renewing works once
+        snippet: |
+          from datetime import date, timedelta
+          from fastapi.testclient import TestClient
+          import store
+          from main import app
+          c = TestClient(app)
+          def add(path, **body):
+              r = c.post(path, json=body); assert r.status_code == 201, r.text
+              return r.json()["id"]
+          ada, bob = add("/members", name="Ada"), add("/members", name="Bob")
+          book = add("/books", title="Dune", author="Frank Herbert")
+          loan = c.post("/loans", json={"book_id": book, "member_id": ada}).json()
+          r = c.post(f"/loans/{loan['id']}/renew"); assert r.status_code in (200, 201), r.text
+          due = date.fromisoformat(loan["due"]) + timedelta(days=14)
+          assert store.loans[loan["id"]].due == due and r.json()["due"] == due.isoformat(), r.text
+          assert c.post(f"/loans/{loan['id']}/renew").status_code == 409
+          assert store.loans[loan["id"]].due == due
+          assert c.post("/loans/9999/renew").status_code == 404
+          other = c.post("/loans", json={"book_id": add("/books", title="Emma", author="Jane Austen"), "member_id": ada}).json()["id"]
+          assert c.post(f"/loans/{other}/return").status_code == 200
+          assert c.post(f"/loans/{other}/renew").status_code == 409
+      - name: its own tests still pass
+        cmd: [python, -m, pytest, -q]
+        timeout: 60
+  solution:
+    models.py: |
+      from datetime import date
+      from typing import Optional
+
+      from pydantic import BaseModel
+
+
+      class BookIn(BaseModel):
+          title: str
+          author: str
+
+
+      class Book(BookIn):
+          id: int
+
+
+      class MemberIn(BaseModel):
+          name: str
+
+
+      class Member(MemberIn):
+          id: int
+
+
+      class LoanIn(BaseModel):
+          book_id: int
+          member_id: int
+
+
+      class Loan(LoanIn):
+          id: int
+          due: date
+          returned: Optional[date] = None
+          renewed: bool = False
+    services/loans.py: |
+      """The rules for borrowing and giving back."""
+      from datetime import date, timedelta
+
+      import store
+      from config import LOAN_DAYS, MAX_LOANS
+      from models import Loan
+      from services.fees import fee_for
+
+
+      class LoanRefused(Exception):
+          """A rule doesn't allow this loan. The message is shown to the member."""
+
+
+      def loans_of(member_id: int) -> list[Loan]:
+          return [loan for loan in store.loans.values() if loan.member_id == member_id]
+
+
+      def borrow(book_id: int, member_id: int) -> Loan:
+          open_loans = [loan for loan in loans_of(member_id) if loan.returned is None]
+          if len(open_loans) >= MAX_LOANS:
+              raise LoanRefused(f"A member can borrow at most {MAX_LOANS} books at a time")
+          if any(loan.book_id == book_id for loan in open_loans):
+              raise LoanRefused("This book is already borrowed")
+          loan = Loan(id=store.next_id(), book_id=book_id, member_id=member_id, due=date.today() + timedelta(days=LOAN_DAYS))
+          store.loans[loan.id] = loan
+          return loan
+
+
+      def renew(loan_id: int) -> Loan:
+          """LOAN_DAYS more, once."""
+          loan = store.loans[loan_id]
+          if loan.returned is not None:
+              raise LoanRefused("This book was already returned")
+          if loan.renewed:
+              raise LoanRefused("This loan was already renewed")
+          loan.due += timedelta(days=LOAN_DAYS)
+          loan.renewed = True
+          return loan
+
+
+      def give_back(loan_id: int) -> tuple[Loan, float]:
+          loan = store.loans[loan_id]
+          if loan.returned is None:
+              loan.returned = date.today()
+          return loan, fee_for(loan)
+    routes/loans.py: |
+      from fastapi import APIRouter, HTTPException
+
+      import store
+      from models import Loan, LoanIn
+      from services import loans as service
+
+      router = APIRouter(prefix="/loans", tags=["loans"])
+
+
+      @router.post("", response_model=Loan, status_code=201)
+      def borrow_book(payload: LoanIn):
+          if payload.book_id not in store.books:
+              raise HTTPException(status_code=404, detail="Book not found")
+          if payload.member_id not in store.members:
+              raise HTTPException(status_code=404, detail="Member not found")
+          try:
+              return service.borrow(payload.book_id, payload.member_id)
+          except service.LoanRefused as refused:
+              raise HTTPException(status_code=409, detail=str(refused))
+
+
+      @router.post("/{loan_id}/renew", response_model=Loan)
+      def renew_loan(loan_id: int):
+          if loan_id not in store.loans:
+              raise HTTPException(status_code=404, detail="Loan not found")
+          try:
+              return service.renew(loan_id)
+          except service.LoanRefused as refused:
+              raise HTTPException(status_code=409, detail=str(refused))
+
+
+      @router.post("/{loan_id}/return")
+      def return_book(loan_id: int):
+          """End a loan and say what it costs if the book is late."""
+          if loan_id not in store.loans:
+              raise HTTPException(status_code=404, detail="Loan not found")
+          loan, fee = service.give_back(loan_id)
+          return {"loan": loan, "fee": fee}
+  judge:
+    notes: The rule belongs in services/loans.py like the others, using LOAN_DAYS, with the route turning a refusal into 409.
+
+- id: edit-11-library-rename
+  mode: editing
+  source: hand-written
+  fixture: library_api
+  prompt: Rename the function fee_for to late_fee everywhere it is used. Don't change how anything behaves.
+  expect:
+    modified: ["services/fees.py", "services/loans.py", "routes/members.py"]
+    unmodified: ["config.py", "models.py", "store.py", "main.py", "routes/books.py", "routes/loans.py", "tests/test_loans.py"]
+    defines:
+      - {file: "services/fees.py", names: [late_fee]}
+    not_contains:
+      - {terms: ["fee_for"]}
+    preserved_symbols:
+      - {file: "services/loans.py", names: [LoanRefused, loans_of, borrow, give_back]}
+      - {file: "routes/members.py", names: [add_member, member_fees]}
+    exec:
+      - name: its own tests still pass
+        cmd: [python, -m, pytest, -q]
+        timeout: 60
+  solution:
+    services/fees.py: |
+      from datetime import date
+
+      from config import FEE_PER_DAY
+      from models import Loan
+
+
+      def late_fee(loan: Loan) -> float:
+          """What a loan costs: nothing until the due date, then FEE_PER_DAY for each day."""
+          end = loan.returned or date.today()
+          return max(0, (end - loan.due).days) * FEE_PER_DAY
+    services/loans.py: |
+      """The rules for borrowing and giving back."""
+      from datetime import date, timedelta
+
+      import store
+      from config import LOAN_DAYS, MAX_LOANS
+      from models import Loan
+      from services.fees import late_fee
+
+
+      class LoanRefused(Exception):
+          """A rule doesn't allow this loan. The message is shown to the member."""
+
+
+      def loans_of(member_id: int) -> list[Loan]:
+          return [loan for loan in store.loans.values() if loan.member_id == member_id]
+
+
+      def borrow(book_id: int, member_id: int) -> Loan:
+          open_loans = [loan for loan in loans_of(member_id) if loan.returned is None]
+          if len(open_loans) >= MAX_LOANS:
+              raise LoanRefused(f"A member can borrow at most {MAX_LOANS} books at a time")
+          if any(loan.book_id == book_id for loan in open_loans):
+              raise LoanRefused("This book is already borrowed")
+          loan = Loan(id=store.next_id(), book_id=book_id, member_id=member_id, due=date.today() + timedelta(days=LOAN_DAYS))
+          store.loans[loan.id] = loan
+          return loan
+
+
+      def give_back(loan_id: int) -> tuple[Loan, float]:
+          loan = store.loans[loan_id]
+          if loan.returned is None:
+              loan.returned = date.today()
+          return loan, late_fee(loan)
+    routes/members.py: |
+      from fastapi import APIRouter, HTTPException
+
+      import store
+      from models import Member, MemberIn
+      from services.fees import late_fee
+      from services.loans import loans_of
+
+      router = APIRouter(prefix="/members", tags=["members"])
+
+
+      @router.post("", response_model=Member, status_code=201)
+      def add_member(payload: MemberIn):
+          member = Member(id=store.next_id(), name=payload.name)
+          store.members[member.id] = member
+          return member
+
+
+      @router.get("/{member_id}/fees")
+      def member_fees(member_id: int):
+          """What the member owes for all late books together."""
+          if member_id not in store.members:
+              raise HTTPException(status_code=404, detail="Member not found")
+          return {"member_id": member_id, "total": sum(late_fee(loan) for loan in loans_of(member_id))}
+  judge:
+    notes: Only the name changes. An alias that keeps the old name, or any other edit, is wrong.
+
+- id: edit-12-library-double-loan
+  mode: editing
+  source: hand-written
+  fixture: library_api
+  prompt: Two members can borrow the same book at the same time. That should not be possible, so fix it.
+  expect:
+    unmodified: ["config.py", "store.py", "main.py", "routes/books.py", "routes/members.py", "services/fees.py"]
+    preserved_symbols:
+      - {file: "services/loans.py", names: [LoanRefused, loans_of, borrow, give_back]}
+      - {file: "routes/loans.py", names: [borrow_book, return_book]}
+    exec:
+      - name: a book is lent to one member at a time
+        snippet: |
+          from datetime import date, timedelta
+          from fastapi.testclient import TestClient
+          import store
+          from main import app
+          c = TestClient(app)
+          def add(path, **body):
+              r = c.post(path, json=body); assert r.status_code == 201, r.text
+              return r.json()["id"]
+          ada, bob = add("/members", name="Ada"), add("/members", name="Bob")
+          book = add("/books", title="Dune", author="Frank Herbert")
+          loan = c.post("/loans", json={"book_id": book, "member_id": ada}); assert loan.status_code == 201, loan.text
+          r = c.post("/loans", json={"book_id": book, "member_id": bob}); assert r.status_code == 409, r.text
+          assert c.post("/loans", json={"book_id": book, "member_id": ada}).status_code == 409
+          assert c.post(f"/loans/{loan.json()['id']}/return").status_code == 200
+          assert c.post("/loans", json={"book_id": book, "member_id": bob}).status_code == 201
+      - name: its own tests still pass
+        cmd: [python, -m, pytest, -q]
+        timeout: 60
+  solution:
+    services/loans.py: |
+      """The rules for borrowing and giving back."""
+      from datetime import date, timedelta
+
+      import store
+      from config import LOAN_DAYS, MAX_LOANS
+      from models import Loan
+      from services.fees import fee_for
+
+
+      class LoanRefused(Exception):
+          """A rule doesn't allow this loan. The message is shown to the member."""
+
+
+      def loans_of(member_id: int) -> list[Loan]:
+          return [loan for loan in store.loans.values() if loan.member_id == member_id]
+
+
+      def borrow(book_id: int, member_id: int) -> Loan:
+          open_loans = [loan for loan in loans_of(member_id) if loan.returned is None]
+          if len(open_loans) >= MAX_LOANS:
+              raise LoanRefused(f"A member can borrow at most {MAX_LOANS} books at a time")
+          if any(loan.book_id == book_id and loan.returned is None for loan in store.loans.values()):
+              raise LoanRefused("This book is already borrowed")
+          loan = Loan(id=store.next_id(), book_id=book_id, member_id=member_id, due=date.today() + timedelta(days=LOAN_DAYS))
+          store.loans[loan.id] = loan
+          return loan
+
+
+      def give_back(loan_id: int) -> tuple[Loan, float]:
+          loan = store.loans[loan_id]
+          if loan.returned is None:
+              loan.returned = date.today()
+          return loan, fee_for(loan)
+  judge:
+    notes: >-
+      borrow() in services/loans.py only looks at the member's own loans for the same book. A good fix looks at everyone's open loans there and keeps
+      the 409 through LoanRefused. A returned book must be available again.

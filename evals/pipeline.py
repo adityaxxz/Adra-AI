@@ -37,9 +37,19 @@ class LivePipeline:
             collection_name=collection, recursion_limit=self.recursion_limit, named_files=named_files(case["prompt"], files)))
 
     def index(self, fixture_dir: Path, collection: str) -> None:
+        from agent.repository import vector_store
         from agent.repository.service import index_repository
+        from evals.search_eval import CACHE, Embeddings
 
-        index_repository(str(fixture_dir), collection_name=collection, reset=True)
+        # The repositories never change, so their embeddings are made once and kept: a run costs about 450 otherwise
+        CACHE.parent.mkdir(exist_ok=True)
+        kept, embed = Embeddings(CACHE, vector_store.embed_text), vector_store.embed_text
+        vector_store.embed_text = lambda text, task_type: kept.get([text], task_type)[0].tolist()
+        try:
+            index_repository(str(fixture_dir), collection_name=collection, reset=True)
+        finally:
+            vector_store.embed_text = embed
+            kept.db.close()
 
     def retrieve(self, question: str, collection: str, k: int) -> list[tuple[str, str]]:
         """The chunks the agent's own retrieval step sees for this question: [(file_path, content)]."""

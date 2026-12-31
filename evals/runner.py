@@ -78,7 +78,7 @@ class Runner:
     def _collection(self, fixture: str) -> str:
         if fixture not in self._collections:
             name = f"eval_{self.run_id}_{fixture}"
-            self.pipeline.index(D.FIXTURES / fixture, name)
+            self.pipeline.index(D.fixture_dir(fixture), name)
             self._collections[fixture] = name
         return self._collections[fixture]
 
@@ -86,7 +86,7 @@ class Runner:
         path = Path(tempfile.mkdtemp(prefix="adra_eval_"))
         self._workdirs.append(path)
         if fixture:
-            shutil.copytree(D.FIXTURES / fixture, path, dirs_exist_ok=True)
+            shutil.copytree(D.fixture_dir(fixture), path, dirs_exist_ok=True)
         return path
 
     def close(self) -> None:

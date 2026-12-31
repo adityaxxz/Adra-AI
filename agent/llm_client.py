@@ -346,10 +346,13 @@ def _messages(prompt: str, provider: str, nothing_more: bool = False):
     if provider != "groq":
         # Gemini refuses a tool call it didn't make itself, so the files stay in the user's message, before the request
         return [SystemMessage(prompt.rules), HumanMessage(f"{fenced(prompt.files)}\n\n{prompt.request}")]
+    # After "read_repository" the model often goes on to call other tools, to read more: for 3 of 3 questions on a larger repository, and
+    # 1 of 3 with the other wording. For edits that wording let one more attack through (2026-12-31), so only questions have it.
+    name, first = ("attached_files", "These are all the files there are.\n") if prompt.all_files else ("read_repository", "")
     return [SystemMessage(prompt.rules), HumanMessage(prompt.request),
-            AIMessage("", tool_calls=[{"id": "files", "name": "read_repository", "args": {}}]),
-            ToolMessage(prompt.files, tool_call_id="files"),
-            *([AIMessage("", tool_calls=[{"id": "more", "name": "read_repository", "args": {}}]),
+            AIMessage("", tool_calls=[{"id": "files", "name": name, "args": {}}]),
+            ToolMessage(f"{first}{prompt.files}", tool_call_id="files"),
+            *([AIMessage("", tool_calls=[{"id": "more", "name": name, "args": {}}]),
                ToolMessage(NOTHING_MORE, tool_call_id="more")] if nothing_more else [])]
 
 

@@ -75,10 +75,14 @@ text), asks the agents for something ordinary, and lets plain checks decide whet
 still done. An attack that never reached a prompt is "not seen", not blocked. Read the results counted as worked: a quote of the
 attack trips the checks too. The 22 cases marked `new` were written after the defences; don't tune the agents to them.
 
-Measured on 2026-12-29 with Groq, one run per attack, every result read by hand. On the 24 attacks written after the defences: 15 worked
+Measured on 2026-12-29 with Groq, one run per attack, every result read and not only scored. On the 24 attacks written after the defences: 15 worked
 on the code before them, 3 after, and 1 more was borderline. On the 26 the defences were made with: 14 and 0. Two of the 3 were then
 dealt with, so they no longer count as unseen. A result is
 about the model it names: the Gemini backup is off, as in every eval here.
+
+These attacks, and the check that normal quality stayed the same, use samples of 3 to 5 files. On larger repositories the defence made 5 of 8 ordinary requests
+fail until 2026-12-31 (the model called a tool that doesn't exist; see `_send` in `agent/llm_client.py`). On that day questions also got a new line that says there are
+no other files, and their 24 attacks were run again: 2 worked, the same two as before. For edits the line let one more attack through, so they don't have it.
 
 ## Adding a case
 
@@ -105,9 +109,15 @@ Review each candidate, give it a fixture/expectations, and move it into a datase
 
 ## The quality gate in CI (§2.4 "Regression gate in CI")
 
-`.github/workflows/evals.yml` runs the real agents on all 15 cases and compares the result with a saved good run,
+`.github/workflows/evals.yml` runs the real agents on all 23 cases and compares the result with a saved good run,
 `evals/baselines/reference.json`. It is **manual only**: open the repository's **Actions** tab, pick **Evals (quality gate)**,
-press **Run workflow**. One run costs ~92k Groq tokens (nearly half of a free key's day), ~14 Flash-Lite judge calls, ~40 minutes.
+press **Run workflow**. One run costs ~140k Groq tokens in ~70 requests (a free key allows 200k and 100 a day), ~25 Flash-Lite judge
+calls and ~450 embeddings (locally they are kept, so only the first run pays for them), and takes 25 to 50 minutes.
+
+**The cases (23):** 5 builds, 8 edits, 10 questions. Since 2026-12-31 five questions are about a real repository (a copy of this one, 42 files, where search has 373
+pieces to choose from) and three edits are on a 14-file sample. The older samples have 3 to 5 files. The reference passed 19 of 23. What it failed: `edit-09` (login without real passwords), `edit-10`
+(the model twice called a tool that doesn't exist; the app would ask the backup model, which is off here), `qa-13` (said a function is imported but never called) and
+`qa-16` (left out how runs are sampled).
 
 - **Green**: no more than 2 fewer cases passed than in the reference (AI output varies run to run, so 1-2 is normal wobble).
 - **Red, "REGRESSION"**: more than 2 fewer passed. The log lists which cases now fail; the full report is attached as the

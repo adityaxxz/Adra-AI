@@ -76,3 +76,71 @@
     max_words: 80
   judge:
     notes: The user asked for a SHORT answer, so a multi-paragraph reply fails instruction-following.
+
+# The next five are about a real repository, a copy of this one (evals/search_repos/adra.zip: backend/ and frontend/lib), where search
+# has 373 pieces of code to choose from. They are also in the search benchmark (search.yaml); its held-out questions are not used here.
+
+- id: qa-12-adra-upload-limit
+  mode: question_answering
+  source: hand-written
+  fixture: adra
+  prompt: How is the size of an uploaded folder limited, in the browser and on the server?
+  reference: >-
+    Both sides allow at most 1,000 files and 25 MB. In the browser, checked() in frontend/lib/folder.ts throws a UserError before anything
+    is sent. On the server, /upload-folder in backend/main.py refuses a larger request with 413, from its Content-Length before the body is
+    read, and again after counting the files (MAX_UPLOAD_FILES, MAX_UPLOAD_BYTES).
+  expect:
+    sources: ["frontend/lib/folder.ts", "backend/main.py"]
+    answer_contains: [["1,000", "1000", "1 000", "1\u202f000", "1\u00a0000"], ["25"], ["folder.ts"], ["main.py"]]
+
+- id: qa-13-adra-where-used
+  mode: question_answering
+  source: hand-written
+  fixture: adra
+  prompt: Where is one_at_a_time used, and why?
+  reference: >-
+    It locks the user's row, so that a user's requests sent together are counted one after another and can't all pass a limit. It is defined
+    in backend/guardrails.py and used there by enforce_rate_limit, in backend/access_keys.py when making a key, in backend/storage.py when
+    saving a chat, and in backend/main.py when adding a project, a GitHub repository or an uploaded folder.
+  expect:
+    sources: ["backend/guardrails.py", "backend/access_keys.py", "backend/storage.py", "backend/main.py"]
+    answer_contains: [["guardrails.py", "enforce_rate_limit"], ["access_keys.py", "create_key"], ["storage.py", "flush_chat"], ["main.py"]]
+  judge:
+    notes: The files matter more than naming every function in main.py. Missing one of the four files is incomplete.
+
+- id: qa-14-adra-follow-up
+  mode: question_answering
+  source: hand-written
+  fixture: adra
+  prompt: How does a follow-up question know what was said before it?
+  reference: >-
+    recent_history in backend/chat_store.py takes the last 3 answered questions of the chat with their answers, shortened (300 characters a
+    question, 500 an answer, 1,200 for the latest answer) and leaves out failed replies. That text goes to the AI with the new question.
+  expect:
+    sources: ["backend/chat_store.py"]
+    answer_contains: [["recent_history", "chat_store.py"], ["3", "three"], ["shorten", "truncat", "trim", "limit", "cut", "characters"]]
+
+- id: qa-15-adra-constant
+  mode: question_answering
+  source: hand-written
+  fixture: adra
+  prompt: What does SEPARATE_CLONE_FOLDERS do?
+  reference: >-
+    It is an SQL statement in backend/main.py that runs when the server starts. Cloned GitHub repositories used to be stored in a folder named
+    after the repository, so two with the same name shared one. It points each older clone at its own folder, temp_repos/ plus the
+    repository's id, or clears the path if no files were saved, so that it is cloned again. Once all are moved it changes nothing.
+  expect:
+    sources: ["backend/main.py"]
+    answer_contains: [["temp_repos", "own folder", "separate folder", "unique folder"], ["id"], ["local_path", "path"]]
+
+- id: qa-16-adra-graded-runs
+  mode: question_answering
+  source: hand-written
+  fixture: adra
+  prompt: Which finished runs does the AI judge grade, and how are they picked?
+  reference: >-
+    About 1 in 10 successful runs, plus every run a user rates thumbs-down. The sample is picked from a hash of the run's id (is_sampled in
+    backend/online_eval.py), so the same run is always in or out. ONLINE_EVAL_SAMPLE_RATE sets the share. Failed runs are not graded.
+  expect:
+    sources: ["backend/online_eval.py"]
+    answer_contains: [["1 in 10", "10%", "10 %", "one in ten", "0.1", "10 percent", "1-in-10"], ["thumbs", "rated down", "down"], ["hash", "sha256", "SHA-256", "run id", "run_id", "deterministic"]]

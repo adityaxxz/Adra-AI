@@ -5,7 +5,7 @@ import pytest
 
 import agent.llm_client as L
 from agent import observability as O
-from agent.prompts import SplitPrompt
+from agent.prompts import SplitPrompt, edit_planner_prompt, explainer_prompt
 from tests.test_llm_backup import ASK, BUSY, FakeModel, ProviderError, models  # noqa: F401 - `models` is a fixture
 
 MADE_UP = ProviderError(400, "{'error': {'message': 'Tool choice is none, but model called a tool', 'type': 'invalid_request_error', "
@@ -58,6 +58,14 @@ def test_it_counts_as_a_retry(models):  # noqa: F811
     run = O.start_run("s")
     ASK["text"](PROMPT)
     assert run.retries == 1
+
+
+def test_only_questions_say_that_there_are_no_other_files():
+    """It keeps the model from looking for more. For edits it let one more planted order through, so they stay as measured."""
+    question, edit = explainer_prompt("Where is x?", "[]"), edit_planner_prompt("Add x", "a.py", "code")
+    assert L._messages(question, "groq")[3].content.startswith("These are all the files there are.\n")
+    assert "all the files" not in L._messages(edit, "groq")[3].content
+    assert [L._messages(p, "groq")[2].tool_calls[0]["name"] for p in (question, edit)] == ["attached_files", "read_repository"]
 
 
 def test_other_errors_are_not_taken_for_it():

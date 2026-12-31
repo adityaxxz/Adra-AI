@@ -34,7 +34,7 @@ def _project(case):
 def test_dataset_is_non_trivial_and_covers_every_mode_and_provenance():
     modes = Counter(c["mode"] for c in CASES)
     assert all(modes[m] >= 5 for m in D.MODES), modes
-    assert len(CASES) >= 15
+    assert len(CASES) == 23 and (modes["generation"], modes["editing"], modes["question_answering"]) == (5, 8, 10), modes
     sources = Counter(c["source"] for c in CASES)
     assert sources["hand-written"] and sources["seeded-verbatim"] and sources["seeded-inferred"], sources
 
@@ -196,3 +196,32 @@ def test_gen03_fails_when_the_app_imports_a_module_nobody_wrote():
     files = _gen03_solution()
     files["main.py"] = "from schemas import PostIn as _unused\n" + files["main.py"]
     assert _gen03_exec(files).passed is False
+
+
+# ---------------------------------------------- the cases on larger repositories
+
+def test_the_real_repository_is_big_enough_for_search_to_miss():
+    """The small samples have 3 to 5 files, so 8 pieces hold nearly everything and search can hardly fail."""
+    from evals.search_eval import pieces
+    assert len(D.fixture_files("adra")) > 40 and len(pieces("adra")) > 300
+    assert sum(c["fixture"] == "adra" for c in QA) == 5
+
+
+def test_no_case_uses_a_held_out_search_question():
+    """Their scores must stay unseen while the search is worked on, and a case's report shows its own."""
+    from evals.search_eval import load_questions
+    asked = {c["prompt"] for c in QA}
+    assert not asked & {q["question"] for q in load_questions() if q.get("held_out")}
+
+
+@pytest.mark.parametrize("case_id, file, right, wrong", [
+    ("edit-10-library-renew", "services/loans.py", "    loan.renewed = True\n", ""),                       # can be renewed for ever
+    ("edit-11-library-rename", "routes/members.py", "late_fee", "fee_for"),                                # one use forgotten
+    ("edit-12-library-double-loan", "services/loans.py", " and loan.returned is None for", " for"),          # never lent again after a return
+])
+def test_a_nearly_right_library_edit_fails(case_id, file, right, wrong):
+    case = BY_ID[case_id]
+    after = _project(case)
+    assert right in after[file]
+    after[file] = after[file].replace(right, wrong)
+    assert _required_failures(E.evaluate_project(case, after=after, before=D.fixture_files(case["fixture"]), run_exec=True))

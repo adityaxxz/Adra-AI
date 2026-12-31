@@ -1,10 +1,10 @@
 name: Evals (quality gate)
 
-# §2.4 "Regression gate in CI" (AI_ENGINEERING_UPGRADES.md). Runs the real agents on the 15-case golden dataset and
+# §2.4 "Regression gate in CI" (AI_ENGINEERING_UPGRADES.md). Runs the real agents on the 23-case golden dataset and
 # fails if clearly fewer cases pass than in the saved reference run (evals/baselines/reference.json).
 #
-# Manual only (Actions tab -> "Evals (quality gate)" -> Run workflow): one run costs ~92k Groq tokens, nearly half of a
-# free-tier key's 200k/day, and ~14 Gemini 3.5 Flash-Lite judge calls (free tier 500/day), and takes ~40 minutes.
+# Manual only (Actions tab -> "Evals (quality gate)" -> Run workflow): one run costs ~140k Groq tokens and ~70 requests
+# (a free-tier key has 200k and 100 a day), ~25 Gemini 3.5 Flash-Lite judge calls (500/day) and ~450 embeddings (1,000/day), and takes 25-50 minutes.
 #
 # Needs two repository secrets (Settings -> Secrets and variables -> Actions -> New repository secret):
 #   GROQ_API_KEY_TEST  a Groq key used only by evals (the agents)
