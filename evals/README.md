@@ -159,12 +159,13 @@ first (`agent/repository/exact_names.py`). That version was chosen on the 30 oth
 
 | | Right files: before | after | Right function: before | after |
 |---|---|---|---|---|
-| All 50 | 90% | **95%** | 76% | **86%** |
+| All 50 | 90% | **95%** | 76% | **88%** |
 | The 20 held out | 96% | 98% | 91% | 93% |
-| By an exact name (15) | 83% | **100%** | 58% | **92%** |
+| By an exact name (15) | 83% | **100%** | 58% | **100%** |
 | The other 35 | 93% | 93% | 83% | 83% |
 
-5 questions found more of their files and none found fewer, for 1.7% more text (about 2,190 tokens a question instead of 2,160). On the 30, the usual hybrid
+5 questions found more of their files and none found fewer, for 1.7% more text (about 2,190 tokens a question instead of 2,160).
+Later that day, pieces that only import the name were put behind the ones that use it: the right files stayed the same, and the right function went from 86% to 88%. On the 30, the usual hybrid
 search (BM25 and meaning mixed by rank) reached the same 93% of the files, but made one question worse and sent 48% more text.
 
 One question is 2 points, so small differences mean nothing. "Right function" is stricter than it sounds: another piece of the right file can

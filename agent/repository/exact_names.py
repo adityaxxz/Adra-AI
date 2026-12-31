@@ -30,8 +30,22 @@ def holds(content: str, name: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", content) is not None
 
 
+# from a import b, from a import (b, c), import a, import {b, c} from "a"; the brackets can go over several lines.
+# Pieces are at most 4,000 characters (code_aware_chunker), so the time this takes on odd text stays small.
+_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*(?:\([^)]*\)|[^\n]*)|import\b[^{\n]*(?:\{[^}]*\}[^\n]*)?)", re.MULTILINE)
+
+
+def holding(found: list[SearchResult], name: str) -> list[SearchResult]:
+    """The pieces with `name`: first where it is defined or used, then files that only import it. Without the second kind the answer to
+    "where is it used?" was that a file imports it and never calls it, because search had brought the import and not the call."""
+    found = [r for r in found if holds(r.content, name)]
+    used = [r for r in found if holds(_IMPORT.sub("", r.content), name)]
+    files = {r.file_path for r in used}
+    return used + [r for r in found if r.file_path not in files]
+
+
 def names_first(exact: list[SearchResult], by_meaning: list[SearchResult], k: int) -> list[SearchResult]:
-    """The pieces to use. `exact` hold the name, `by_meaning` is the ordinary search; both best first."""
+    """The pieces to use. `exact` hold the name (see `holding`), `by_meaning` is the ordinary search; both best first."""
     exact = list({r.chunk_id: r for r in exact}.values())
     # A function and the whole file around it both hold the name: the function is enough
     exact = [r for r in exact if not any(o.file_path == r.file_path and len(o.content) < len(r.content) and o.content in r.content for o in exact)]

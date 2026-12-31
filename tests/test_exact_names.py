@@ -5,7 +5,7 @@ import pytest
 
 from agent.repository import retriever as R
 from agent.repository import vector_store as V
-from agent.repository.exact_names import EXACT_PIECES, code_names, holds, names_first
+from agent.repository.exact_names import EXACT_PIECES, code_names, holding, holds, names_first
 from agent.repository.models import SearchResult
 
 
@@ -51,6 +51,22 @@ def test_every_file_comes_before_the_second_piece_of_one():
     found = names_first(exact, MEANING, 8)
     assert ids(found) == ["a1", "b1", "c1", "d1", "a2", "m0"] and EXACT_PIECES == 5
     assert ids(names_first(exact[:1], MEANING, 8)) == ["a1", "m0", "m1", "m2", "m3", "m4"]
+
+
+@pytest.mark.parametrize("imported", [
+    "from store import mark_done", "from store import (\n    load,\n    mark_done,\n)", "import mark_done", "import { load, mark_done } from './store';",
+    "import {\n  load,\n  mark_done,\n} from './store';", "import type { mark_done } from './store'"])
+def test_a_use_comes_before_an_import(imported):
+    """Seen on 2026-12-31: search brought the imports of one_at_a_time, and the answer said that two files never call it."""
+    only = piece("import", "a.py", imported)
+    use, elsewhere = piece("use", "a.py", f"{imported}\n\nx = mark_done(1)"), piece("other", "b.py", imported)
+    assert ids(holding([only, elsewhere, use, piece("no", "c.py", "x")], "mark_done")) == ["use", "other"]
+    assert ids(holding([only], "mark_done")) == ["import"]          # better than nothing: the file does have to do with it
+
+
+def test_a_definition_is_not_an_import():
+    for code in ("def mark_done(): pass", "x = mark_done", "important = mark_done", "# from here, import mark_done"):
+        assert ids(holding([piece("i", "a.py", "import mark_done"), piece("d", "a.py", code)], "mark_done")) == ["d"], code
 
 
 def test_nothing_comes_twice():

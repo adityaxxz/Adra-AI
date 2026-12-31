@@ -29,7 +29,7 @@ import yaml
 
 from agent.prompts import files_as_data
 from agent.repository.chunker import chunk_repository
-from agent.repository.exact_names import code_names, holds, names_first
+from agent.repository.exact_names import code_names, holding, names_first
 from agent.repository.models import DEFAULT_RETRIEVAL_K, SearchResult
 from agent.repository.named_files import named_files
 from agent.repository.scanner import scan_repository
@@ -101,7 +101,7 @@ def find(question: str, vector: np.ndarray, vectors: np.ndarray, parts: list[dic
     """What `retrieve` in agent/repository/retriever.py returns, without Qdrant."""
     ranked = [SearchResult(chunk_id=str(i), file_path=parts[i]["path"], language="", content=parts[i]["content"], score=0)
               for i in search(vector, vectors, len(parts))]
-    exact = [] if meaning_only else [r for name in code_names(question) for r in ranked if holds(r.content, name)]
+    exact = [] if meaning_only else [r for name in code_names(question) for r in holding(ranked, name)]
     return [{"path": r.file_path, "content": r.content} for r in names_first(exact, ranked[:k], k)]
 
 
