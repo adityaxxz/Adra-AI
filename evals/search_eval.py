@@ -1,6 +1,7 @@
 """How often does code search bring back the right files?
 
     python -m evals.search_eval                # all 50 questions. The first run makes about 730 Google embeddings, later ones none
+    python -m evals.search_eval --meaning-only # without putting exact names first (agent/repository/exact_names.py)
     python -m evals.search_eval --k 5          # with another number of pieces
     python -m evals.search_eval --details      # what each question got, except the held-out ones
 
@@ -28,7 +29,8 @@ import yaml
 
 from agent.prompts import files_as_data
 from agent.repository.chunker import chunk_repository
-from agent.repository.models import DEFAULT_RETRIEVAL_K
+from agent.repository.exact_names import code_names, holds, names_first
+from agent.repository.models import DEFAULT_RETRIEVAL_K, SearchResult
 from agent.repository.named_files import named_files
 from agent.repository.scanner import scan_repository
 from evals.evaluators.retrieval import retrieval_metrics
@@ -95,6 +97,14 @@ def search(question: np.ndarray, vectors: np.ndarray, k: int) -> list[int]:
     return [int(i) for i in np.argsort(-(vectors @ question), kind="stable")[:k]]
 
 
+def find(question: str, vector: np.ndarray, vectors: np.ndarray, parts: list[dict], k: int, meaning_only: bool = False) -> list[dict]:
+    """What `retrieve` in agent/repository/retriever.py returns, without Qdrant."""
+    ranked = [SearchResult(chunk_id=str(i), file_path=parts[i]["path"], language="", content=parts[i]["content"], score=0)
+              for i in search(vector, vectors, len(parts))]
+    exact = [] if meaning_only else [r for name in code_names(question) for r in ranked if holds(r.content, name)]
+    return [{"path": r.file_path, "content": r.content} for r in names_first(exact, ranked[:k], k)]
+
+
 def score(question: dict, found: list[dict]) -> dict:
     """`found` is what the AI would read, in order."""
     answer = question["answer"]
@@ -121,7 +131,7 @@ def totals(rows: list[dict]) -> dict:
                                        for name in ("recall", "all_files", "right_part", "mrr", "tokens")}}
 
 
-def run(questions: list[dict], embeddings: Embeddings, k: int) -> list[dict]:
+def run(questions: list[dict], embeddings: Embeddings, k: int, meaning_only: bool = False) -> list[dict]:
     rows = []
     for repo in sorted({q["repo"] for q in questions}):
         parts, files = pieces(repo), repo_files(repo)
@@ -129,7 +139,7 @@ def run(questions: list[dict], embeddings: Embeddings, k: int) -> list[dict]:
         vectors = embeddings.get([p["content"] for p in parts], "RETRIEVAL_DOCUMENT")
         asked = [q for q in questions if q["repo"] == repo]
         for q, vector in zip(asked, embeddings.get([q["question"] for q in asked], "RETRIEVAL_QUERY")):
-            found = [parts[i] for i in search(vector, vectors, k)]
+            found = find(q["question"], vector, vectors, parts, k, meaning_only)
             for how, read in (("search", found), ("ask", as_ask_reads(q["question"], files, found))):
                 rows.append({"id": q["id"], "repo": repo, "kind": q["kind"], "held_out": bool(q.get("held_out")), "how": how, **score(q, read)})
     return rows
@@ -146,6 +156,7 @@ def summary(rows: list[dict]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--k", type=int, default=DEFAULT_RETRIEVAL_K, help="how many pieces search returns (default: the app's)")
+    parser.add_argument("--meaning-only", action="store_true", help="don't put pieces with an exact name first")
     parser.add_argument("--details", action="store_true", help="show each question that isn't held out")
     parser.add_argument("--out", help="save the numbers as JSON")
     args = parser.parse_args()
@@ -156,7 +167,7 @@ def main() -> int:
     CACHE.parent.mkdir(exist_ok=True)
 
     embeddings = Embeddings()
-    rows = run(load_questions(), embeddings, args.k)
+    rows = run(load_questions(), embeddings, args.k, args.meaning_only)
     result = summary(rows)
     for how, groups in result.items():
         print(f"\n{how}, {args.k} pieces{'':14}questions  right files  all files  right part  MRR   ~tokens")
@@ -169,7 +180,7 @@ def main() -> int:
                 print(f"\n{r['id']} {texts[r['id']]}\n  files {r['recall']:.0%}, right part {r['right_part']:.0%}, missed {r['missed']}")
     if args.out:
         shown = [r for r in rows if not r["held_out"]]
-        Path(args.out).write_text(json.dumps({"k": args.k, "summary": result, "questions": shown}, indent=1), encoding="utf-8")
+        Path(args.out).write_text(json.dumps({"k": args.k, "meaning_only": args.meaning_only, "summary": result, "questions": shown}, indent=1), encoding="utf-8")
     print(f"\n{embeddings.made} embeddings made this time")
     return 0
 

@@ -144,15 +144,18 @@ gives its verdict: checking a prompt change against the last good run is what th
 Starlette 1.3.1 (226 pieces, BSD licence included in the zip), and checks which files search brings back. The answers in
 `datasets/search.yaml` were written from the code before any search was run. 20 questions are held out: only their share in the totals is shown.
 
-First run, 2026-12-31, the app's search as it is (8 pieces by meaning):
+Measured on 2026-12-31. "Before" is search by meaning alone (`--meaning-only`); "after" also puts pieces that hold an exact name from the question
+first (`agent/repository/exact_names.py`). That version was chosen on the 30 other questions and then run once on all 50:
 
-| Questions | Right files found | Every file found | Right function found |
-|---|---|---|---|
-| All 50 | **90%** | 82% | 76% |
-| By what the code does (20) | 95% | 95% | 80% |
-| **By an exact name (15)** | **83%** | 67% | **58%** |
-| Needs several files (10) | 87% | 70% | 82% |
-| A message or setting (5) | 100% | 100% | 100% |
+| | Right files: before | after | Right function: before | after |
+|---|---|---|---|---|
+| All 50 | 90% | **95%** | 76% | **86%** |
+| The 20 held out | 96% | 98% | 91% | 93% |
+| By an exact name (15) | 83% | **100%** | 58% | **92%** |
+| The other 35 | 93% | 93% | 83% | 83% |
+
+5 questions found more of their files and none found fewer, for 1.7% more text (about 2,190 tokens a question instead of 2,160). On the 30, the usual hybrid
+search (BM25 and meaning mixed by rank) reached the same 93% of the files, but made one question worse and sent 48% more text.
 
 One question is 2 points, so small differences mean nothing. "Right function" is stricter than it sounds: another piece of the right file can
 hold enough to answer.

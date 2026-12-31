@@ -2,7 +2,7 @@ import logging
 import os
 import uuid
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct, Filter, FieldCondition, MatchValue, PayloadSchemaType
+from qdrant_client.models import Distance, VectorParams, PointStruct, Filter, FieldCondition, MatchText, MatchValue, PayloadSchemaType, TextIndexParams, TokenizerType
 from agent.repository.models import CodeChunk
 from agent.repository.embeddings import embed_text
 
@@ -270,3 +270,26 @@ def search(query_embedding: list[float], collection_name: str = None, limit: int
         {"id": point.id, "score": point.score, "payload": point.payload}
         for point in response.points
     ]
+
+
+def search_holding(text: str, query_embedding: list[float], collection_name: str = None, limit: int = 50) -> list[dict]:
+    """The same search, only among the chunks that hold the words of `text`. They may be apart, or part of longer words: the
+    caller checks. Raises if the search fails."""
+    name = collection_name or _active_collection_name
+
+    def ask():
+        return client.query_points(
+            collection_name=name,
+            query=query_embedding,
+            query_filter=Filter(must=[FieldCondition(key="content", match=MatchText(text=text))]),
+            limit=limit,
+            with_payload=True,
+        )
+    try:
+        response = ask()
+    except Exception:
+        # Qdrant Cloud only filters on a field that has an index, and collections made before this search have none
+        client.create_payload_index(collection_name=name, field_name="content", wait=True,
+                                    field_schema=TextIndexParams(type="text", tokenizer=TokenizerType.WORD, lowercase=True))
+        response = ask()
+    return [{"id": point.id, "score": point.score, "payload": point.payload} for point in response.points]

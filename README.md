@@ -201,6 +201,7 @@ flowchart LR
 - **Embedding generation** — Generates vector embeddings for semantic search
 - **Vector store** — Qdrant-backed persistent storage for code chunks and embeddings with payload indexing on `file_path` for fast filtered deletions
 - **Semantic search** — Retrieves relevant code snippets based on natural language queries
+- **Exact names first** — When a question names something in the code (`mark_done`, `UserError`), the pieces that hold that exact name come first. On a [50-question benchmark](evals/README.md#search-benchmark) this raised the right files found from 90% to 95%, and from 83% to 100% for questions about an exact name
 - **Resumable indexing** — Files are embedded and stored one at a time, so indexing that stops on a rate limit continues where it left off; after an edit only the changed files are re-indexed
 - **GitHub integration** — Clone and index public GitHub repositories automatically
 - **Context-aware planning** — Leverages existing code patterns and structure when planning changes
@@ -542,6 +543,7 @@ Adra-AI/
 │       ├── code_aware_chunker.py  # Splits files along their structure
 │       ├── embeddings.py          # Google Gemini embedding wrapper with retry handling
 │       ├── code_only.py           # Hides comments and documents from the agents, puts them back after an edit
+│       ├── exact_names.py         # Puts pieces that hold a name from the question first
 │       ├── file_hash.py           # SHA256 file hashing for incremental indexing
 │       ├── guidelines.py          # AGENTS.md and similar: followed only when the user asks
 │       ├── outline.py             # Classes, functions and headings of a file with their lines
