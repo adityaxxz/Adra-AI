@@ -203,7 +203,8 @@ def _tokens(text: str) -> int:
 
 
 def _with_backup(prompt: str, ask: Callable[[_Model], T], agent: Optional[str]) -> T:
-    """Ask Groq, or the backup when Groq can't take this request. If both fail, the error is Groq's."""
+    """Ask Groq, or the backup when Groq can't take this request, or the model keeps calling tools that don't exist.
+    If both fail, the error is Groq's."""
     global _primary_rests_until
     backup = _backup()
     if backup is None:
@@ -214,7 +215,7 @@ def _with_backup(prompt: str, ask: Callable[[_Model], T], agent: Optional[str]) 
             return ask(_primary())
         except Exception as e:
             kind, wait = classify_rate_limit(e)
-            if kind == "other" and not is_too_large(e) and not is_unavailable(e):
+            if kind == "other" and not is_too_large(e) and not is_unavailable(e) and not _called_a_tool(e):
                 raise
             if kind == "daily" and not is_too_large(e):
                 _primary_rests_until = time.monotonic() + min(wait or 600, MAX_PRIMARY_REST_SEC)
@@ -328,7 +329,16 @@ def graph_run_config(mode: str, session_id: Optional[str], recursion_limit: int)
     return {**_trace_config(f"{mode}_run", mode, session_id), "recursion_limit": recursion_limit}
 
 
-def _messages(prompt: str, provider: str):
+def _called_a_tool(error: BaseException) -> bool:
+    """Groq refuses a reply that calls a tool when there are none. The model does it to read more of a repository: the files
+    look like something a tool returned (see `_messages`), and it knows such tools from its training."""
+    return "tool_use_failed" in str(error) or "called a tool" in str(error)
+
+
+NOTHING_MORE = "Nothing more can be read or searched: the files above are all there is. Answer from them now, and say so if something is missing."
+
+
+def _messages(prompt: str, provider: str, nothing_more: bool = False):
     """What is sent for a prompt. One that holds repository text goes out as separate messages, so that a note planted in a file
     can't speak as the user (see SplitPrompt in agent/prompts.py). A plain string stays one message."""
     if not isinstance(prompt, SplitPrompt):
@@ -338,7 +348,9 @@ def _messages(prompt: str, provider: str):
         return [SystemMessage(prompt.rules), HumanMessage(f"{fenced(prompt.files)}\n\n{prompt.request}")]
     return [SystemMessage(prompt.rules), HumanMessage(prompt.request),
             AIMessage("", tool_calls=[{"id": "files", "name": "read_repository", "args": {}}]),
-            ToolMessage(prompt.files, tool_call_id="files")]
+            ToolMessage(prompt.files, tool_call_id="files"),
+            *([AIMessage("", tool_calls=[{"id": "more", "name": "read_repository", "args": {}}]),
+               ToolMessage(NOTHING_MORE, tool_call_id="more")] if nothing_more else [])]
 
 
 def _send(model: _Model, runnable, prompt: str, config: dict, agent: Optional[str]):
@@ -348,7 +360,16 @@ def _send(model: _Model, runnable, prompt: str, config: dict, agent: Optional[st
     def _call():
         nonlocal start
         start = time.monotonic()            # restarted per attempt so rate-limit waits don't inflate latency
-        return runnable.invoke(_messages(prompt, model.provider), config=config)
+        try:
+            return runnable.invoke(_messages(prompt, model.provider), config=config)
+        except Exception as e:
+            if not (_called_a_tool(e) and isinstance(prompt, SplitPrompt)):
+                raise
+            logger.warning(f"{agent or 'llm'}: the model called a tool that doesn't exist; asking once more")
+            record_retry(agent=agent)
+        model.throttle()
+        start = time.monotonic()
+        return runnable.invoke(_messages(prompt, model.provider, nothing_more=True), config=config)
 
     for busy_wait in (*(BACKUP_BUSY_WAITS_SEC if model.provider != LLM_PROVIDER else ()), None):
         try:
@@ -370,6 +391,8 @@ def _attempts(model: _Model, agent: Optional[str], attempt_once: Callable[[], T]
             if _is_rate_limit_error(e) or is_too_large(e):
                 logger.error(f"{model.provider.upper()} Rate Limit / Resource Exhausted (429) hit: {e}")
                 raise
+            if _called_a_tool(e):
+                raise                       # it was told already (`_send`), and the same request gets the same reply
             record_retry(agent=agent)
             if attempt == MAX_RETRIES - 1 or (model.provider != LLM_PROVIDER and is_unavailable(e)):
                 raise
